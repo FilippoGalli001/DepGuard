@@ -182,3 +182,31 @@ async def test_mcp_server_tools_execute_real_sql() -> None:
 
     with pytest.raises(UnexpectedToolError):
         await srv.call_tool("get_package_metadata", {"package_name": "PyYAML"})
+
+
+@needs_snapshot
+def test_ids_with_unicode_hyphens_and_composite_citations(oracle: DeterministicOracle) -> None:
+    # gpt-oss writes "GHSA‑8q59‑..." (non-breaking hyphens) and packs several IDs in one citation.
+    ev = oracle.evaluate(
+        manifest_text="PyYAML==5.3.1\nrequests==2.31.0",
+        python_version="3.11",
+        verdict="BLOCK",
+        target_versions={"pyyaml": "6.0.4", "requests": "2.34.2"},
+        cited_advisories=["PYSEC-2026-1872 / GHSA-9hjg-9r4m-mvj7 (CVE-2024-47081)"],
+        plan_text="PyYAML is affected by GHSA‑8q59‑q68h‑6hv4.",
+        evidence_brief="pyyaml: CVE‑2020‑14343",
+    )
+    assert ev.ungrounded_advisories == []
+    assert "GHSA-8Q59-Q68H-6HV4" in ev.cited_valid_advisories
+    assert "CVE-2024-47081" in ev.cited_valid_advisories
+    assert ev.brief_high_recall == 1.0 and ev.plan_high_recall == 1.0
+    assert ev.task_passed, ev.failure_reasons
+
+
+@needs_snapshot
+def test_grounding_covers_ids_quoted_in_release_notes(oracle: DeterministicOracle) -> None:
+    # Quoted in pydantic 2.14.2 release notes (a tool output), though absent from OSV: grounded.
+    assert "GHSA-QPMF-FGH3-FF25" in oracle.grounded_ids
+    # Real ID is CVE-2025-66471 (urllib3); gpt-oss:120b wrote 2023 in the pilot: not grounded.
+    assert "CVE-2025-66471" in oracle.grounded_ids
+    assert "CVE-2023-66471" not in oracle.grounded_ids

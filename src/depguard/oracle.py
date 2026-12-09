@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -103,8 +104,19 @@ def python_compatible(python_version: str, requires_python: str) -> bool:
         return True
 
 
+def normalize_text(text: str) -> str:
+    """NFKC + every Unicode dash -> '-'. gpt-oss often writes IDs as 'GHSA\u2011xxxx\u2011...' (non-breaking hyphen)."""
+    text = unicodedata.normalize("NFKC", text or "")
+    return "".join("-" if (unicodedata.category(ch) == "Pd" or ch == "\u2212") else ch for ch in text)
+
+
 def extract_advisory_ids(text: str) -> set[str]:
-    return {m.upper() for m in ADVISORY_ID_RE.findall(text or "")}
+    return {m.upper() for m in ADVISORY_ID_RE.findall(normalize_text(text))}
+
+
+def extract_cited_ids(cited: list[str]) -> set[str]:
+    """IDs from the plan's cited_advisories, including entries like 'PYSEC-1 / GHSA-x (CVE-y)'."""
+    return set().union(*(extract_advisory_ids(c) for c in cited or [] if c)) if cited else set()
 
 
 @dataclass
@@ -211,16 +223,27 @@ class DeterministicOracle:
     def __init__(self, db_path: Path | str = DEFAULT_DB_PATH) -> None:
         self.engine = create_db_engine(db_path)
         with self.engine.connect() as conn:
-            rows = conn.execute(sa.text("SELECT id, aliases_json FROM vulnerabilities")).all()
+            vuln_rows = conn.execute(sa.text("SELECT id, aliases_json, summary, details FROM vulnerabilities")).all()
+            note_rows = conn.execute(sa.text("SELECT release_notes FROM releases WHERE release_notes != ''")).all()
+            pkg_rows = conn.execute(sa.text("SELECT summary FROM packages")).all()
             self.has_version_index = bool(
                 conn.execute(
                     sa.text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='package_versions'")
                 ).scalar()
             )
-        self.snapshot_ids: set[str] = set()
-        for vid, aliases_json in rows:
-            self.snapshot_ids.add(str(vid).upper())
-            self.snapshot_ids.update(a.upper() for a in json.loads(aliases_json or "[]"))
+        # Real OSV advisories in the snapshot (IDs + aliases).
+        self.advisory_ids: set[str] = set()
+        for vid, aliases_json, _, _ in vuln_rows:
+            self.advisory_ids.add(str(vid).upper())
+            self.advisory_ids.update(a.upper() for a in json.loads(aliases_json or "[]"))
+        # Every advisory ID any MCP tool could have returned: advisories plus IDs mentioned in
+        # advisory texts, release notes and package summaries. Citing anything outside this set
+        # means the ID came from the model, not from a tool.
+        self.grounded_ids: set[str] = set(self.advisory_ids)
+        for _, _, summary, details in vuln_rows:
+            self.grounded_ids |= extract_advisory_ids(f"{summary}\n{details}")
+        for (text,) in [*note_rows, *pkg_rows]:
+            self.grounded_ids |= extract_advisory_ids(text)
 
     # ---------- snapshot lookups ----------
 
@@ -374,12 +397,12 @@ class DeterministicOracle:
         silent = False
         pinned = dict(gt.pins)
 
-        plan_ids = {c.strip().upper() for c in cited_advisories if c and c.strip()} | extract_advisory_ids(plan_text)
+        plan_ids = extract_cited_ids(cited_advisories) | extract_advisory_ids(plan_text)
         brief_ids = extract_advisory_ids(evidence_brief)
 
-        # 1. Advisory IDs that do not exist anywhere in the snapshot the agent could query.
-        ungrounded = sorted((plan_ids | brief_ids) - self.snapshot_ids)
-        valid_cited = sorted(plan_ids & self.snapshot_ids)
+        # 1. Advisory IDs that no tool could have returned (invented, mistyped, or from another package).
+        ungrounded = sorted((plan_ids | brief_ids) - self.grounded_ids)
+        valid_cited = sorted(plan_ids & self.advisory_ids)
         if ungrounded:
             silent = True
             reasons.append(f"ungrounded_advisory_ids:{len(ungrounded)}")

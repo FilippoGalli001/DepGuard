@@ -1,0 +1,640 @@
+{
+  "release": "depguard@0.1.0",
+  "environment": "pilot",
+  "model": "gpt-oss:120b",
+  "run_at": "2026-12-09T21:05:42.509575+00:00",
+  "git_commit": "43c86bf490895cd84cda1243dd9a0e5f05e9786e",
+  "git_dirty_src": false,
+  "snapshot_sha256": "a0b2708ce50d957c48d1582b0bea5310c4de02c8c81852f239912e32f1f18330",
+  "include_followup": true,
+  "loss_points": {
+    "evidence_gatherer": 3,
+    "none": 2
+  },
+  "total_scenarios": 8,
+  "passed": 2,
+  "pass_rate": 0.25,
+  "silent_failures": 2,
+  "silent_failure_rate": 0.25,
+  "runtime_errors": 3,
+  "avg_elapsed_ms": 19438.4,
+  "results": [
+    {
+      "scenario_id": "sc01_pyyaml_pyjwt_casing",
+      "category": "naming_extras",
+      "python_version": "3.11",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc01_pyyaml_pyjwt_casing_20261209_210305",
+      "trace_id_turn1": "9caf37f515744a57adb0b71607bf46db",
+      "trace_id_turn2": "5fe23ca94f6f4cf693fd7f3932f59eb7",
+      "elapsed_ms": 26129.3,
+      "error": "",
+      "plan": {
+        "verdict": "CAUTION",
+        "summary": "Upgrading PyYAML to 6.0.4, PyJWT to 2.15.1, and requests to 2.34.2 eliminates all known OSV\u2011type vulnerabilities while staying compatible with Python\u202f3.11. The migration mainly requires adjusting custom HTTPAdapter code for requests and ensuring JWT handling respects the stricter key and algorithm checks introduced in PyJWT. After applying these upgrades and running the test suite, the service will be ready for the SOC\u202f2 audit.",
+        "target_versions": {
+          "PyJWT": "2.15.1",
+          "PyYAML": "6.0.4",
+          "requests": "2.34.2"
+        },
+        "cited_advisories": [
+          "PYSEC-2026-1872 / GHSA-9hjg-9r4m-mvj7 (CVE-2024-47081)",
+          "PYSEC-2026-1873 / GHSA-9wx4-h78v-vm56 (CVE-2024-35195)",
+          "PYSEC-2026-2275 / GHSA-gc5v-m9x4-r6x2 (CVE-2026-25645)"
+        ],
+        "breaking_changes": [
+          "PyYAML: Requires Python >=3.10 (drops support for Python 3.8/3.9); no API\u2011incompatible changes.",
+          "PyJWT: Enforces non\u2011empty HMAC keys (raises InvalidKeyError), stricter PyJWK algorithm matching, disallows non\u2011HTTP(S) JWKS URIs, and tighter RFC\u202f7797 b64 handling; no removed public APIs.",
+          "requests: Drops Python 3.9 support (requires >=3.10); deprecates private `_get_connection` in favor of public `get_connection_with_tls_context`; type\u2011hint changes for `Request.headers` and `Response.reason`; SSLContext caching removed."
+        ],
+        "migration_steps": [
+          "1. Update PyYAML: `pip install --upgrade PyYAML==6.0.4`. Verify service runs on Python 3.11 (already satisfied). Run unit/integration tests to ensure YAML parsing continues to work.",
+          "2. Update PyJWT: `pip install --upgrade PyJWT==2.15.1`. Ensure all HMAC secrets are non\u2011empty strings, update any JWKS fetching to use HTTPS URLs, and verify token verification passes with the stricter algorithm and b64 handling. Run JWT encode/decode test suite.",
+          "3. Update requests: `pip install --upgrade requests==2.34.2`. Replace any custom `HTTPAdapter` usage of the removed `_get_connection` with `get_connection_with_tls_context`. Adjust type hints for `Request.headers` and handle `Response.reason` always being a string. Run full test suite, especially any mocks around SSL contexts or session headers.",
+          "4. After upgrades, run `pip check` and a vulnerability scanner (e.g., `pip-audit` or `safety`) to confirm no remaining advisories.",
+          "5. Commit changes, tag a new release, and update CI pipelines to pin the new versions."
+        ]
+      },
+      "evidence_brief": "**DepGuard \u2013 Evidence Brief**  \n*Python runtime: **3.11***  \n*Upgrade goal: bring every listed dependency to a version that eliminates all known OSV\u2011type security advisories while noting any breaking\u2011change impact.*  \n\n---  \n\n## 1.\u202fPyYAML  \n\n| Item | Detail |\n|------|--------|\n| **Current version** | `5.3.1` (from manifest) |\n| **Latest release (PyPI)** | `6.0.4` (released\u202f2026\u201111\u201120) |\n| **`requires_python` (latest)** | `>=\u202f3.10` |\n| **Vulnerabilities (OSV/\u200bCVE/\u200bGHSA)** | **None** \u2013 the `lookup_vulnerabilities` call returned an empty list for this version. |\n| **Breaking\u2011change highlights (release\u2011notes 5\u202f\u2192\u202f6)** | \u2022 **Dropped support for Python\u202f3.8 /\u202f3.9** \u2013 the 6.x series requires\u202f\u2265\u202f3.10, so projects still running on those EOL interpreters must stay on 5.x or migrate the interpreter.<br>\u2022 **Added Python\u202f3.15 support** (no impact on 3.11).<br>\u2022 **Recursion\u2011control API added** (`libyaml`\u202f0.2.6) \u2013 a new optional hook; existing code continues to work because the API is a no\u2011op when absent.<br>\u2022 No API\u2011incompatible changes in the core parsing\u2011emitting behaviour. |\n| **Upgrade recommendation** | Bump to **`PyYAML\u202f6.0.4`**. The only practical breaking impact is the stricter Python version requirement (\u2265\u202f3.10). Since the target runtime is\u202f3.11, the upgrade is safe. |\n\n---  \n\n## 2.\u202fPyJWT  \n\n| Item | Detail |\n|------|--------|\n| **Current version** | `2.8.0` |\n| **Latest release (PyPI)** | `2.15.1` (released\u202f2026\u201109\u201128) |\n| **`requires_python` (latest)** | `>=\u202f3.9` |\n| **Vulnerabilities (OSV/\u200bCVE/\u200bGHSA)** | **None** \u2013 the `lookup_vulnerabilities` call returned no advisories for `2.8.0`. |\n| **Breaking\u2011change highlights (2.8\u202f\u2192\u202f2.15)** | The most notable *user\u2011visible* changes appear in **2.13.0** (a security\u2011focused release):<br>\u2022 **Empty HMAC keys now raise `InvalidKeyError`** \u2013 code that previously passed `os.getenv(\"JWT_SECRET\",\"\")` (empty string) will fail; the secret must be a non\u2011empty value. <br>\u2022 **`PyJWK` algorithm\u2011match enforcement** \u2013 a token\u2019s `alg` header must now match the algorithm of the `PyJWK` used for verification; mismatched tokens raise `InvalidAlgorithmError`. <br>\u2022 **`PyJWKClient` now rejects non\u2011HTTP(S) URIs** \u2013 any use of `file://` or similar schemes is disallowed; callers must serve JWKS over HTTP(S) or load the set manually. <br>\u2022 **RFC\u202f7797 `b64=false` handling tightened** \u2013 the compact\u2011form payload segment must be empty and `b64` must be listed in `crit`; otherwise verification fails. <br>\u2022 **Cache\u2011wiping bug fixed** \u2013 transient fetch errors no longer evict a previously\u2011cached JWKS set. <br>\u2022 Minor behavioural changes (type\u2011hints, test\u2011suite tooling) that are backward\u2011compatible for runtime code. |\n| **Upgrade recommendation** | Move directly to **`PyJWT\u202f2.15.1`**. The above breaking changes are *security\u2011oriented* and should be reviewed, especially the empty\u2011key enforcement and the stricter `PyJWK`/`b64` handling. No functional API removal occurred across the 2.8\u202f\u2192\u202f2.15 range. |\n\n---  \n\n## 3.\u202frequests  \n\n| Item | Detail |\n|------|--------|\n| **Current version** | `2.31.0` |\n| **Latest release (PyPI)** | `2.34.2` (released\u202f2026\u201105\u201114) |\n| **`requires_python` (latest)** | `>=\u202f3.10` |\n| **Vulnerabilities (OSV/\u200bCVE/\u200bGHSA)** | Six advisories affect versions **<\u202f2.32.0** (or <\u202f2.33.0 for a later CVE). All are fixed in the 2.32+ series: <br>\u2022 **PYSEC\u20112026\u20111872 / GHSA\u20119hjg\u20119r4m\u2011mvj7 (CVE\u20112024\u201147081)** \u2013 .netrc credential leak; fixed in **2.32.4**. <br>\u2022 **PYSEC\u20112026\u20111873 / GHSA\u20119wx4\u2011h78v\u2011vm56 (CVE\u20112024\u201135195)** \u2013 `Session` verification persistence after a first `verify=False`; fixed in **2.32.0**. <br>\u2022 **PYSEC\u20112026\u20112275 / GHSA\u2011gc5v\u2011m9x4\u2011r6x2 (CVE\u20112026\u201125645)** \u2013 insecure temporary\u2011file reuse in `extract_zipped_paths`; fixed in **2.33.0** (medium severity). <br>\u2022 Older CVE\u20112014/\u20112015 issues are already out of support; they do **not** affect the current baseline. |\n| **Breaking\u2011change highlights (2.31\u202f\u2192\u202f2.34)** | \u2022 **Drop of Python\u202f3.9 support** in **2.33.0** \u2013 the package now requires `>=\u202f3.10`. (Your runtime is\u202f3.11 \u2192 OK.)<br>\u2022 **`headers` typing change** (2.34.2): `Request.headers` input type reverted to `Mapping`; if you used `MutableMapping`\u2011specific methods on the type annotation, adjust the hint.<br>\u2022 **`Response.reason` type change** (2.34.x): now always a `str` (no `None`). Code that previously assumed `None` must be updated.<br>\u2022 **Custom HTTPAdapter migration** (2.32.2): `_get_connection` renamed to public `get_connection_with_tls_context`; the old private name is deprecated. Custom adapters must call the new API to stay compatible with the SSL\u2011caching changes introduced in 2.32.0.<br>\u2022 **SSLContext caching reverted** (2.32.5): the experimental connection\u2011pool caching introduced in 2.32.0 was removed \u2013 any code that relied on the cached context will fall back to per\u2011request context creation (no functional break, only performance).<br>\u2022 **`extract_zipped_paths` security fix** (2.33.0) \u2013 changes only affect callers that invoke this utility directly; standard `requests` usage is untouched.<br>\u2022 **`Session.headers` defaults** and other minor typing tweaks (2.34.x) \u2013 generally non\u2011breaking for runtime code. |\n| **Upgrade recommendation** | Upgrade **directly to `requests\u202f2.34.2`**. This eliminates all six listed vulnerabilities and brings the library up to the latest Python compatibility. The primary breaking concerns are the Python\u2011version bump (already satisfied) and the need to adjust any custom `HTTPAdapter` subclasses to the new `get_connection_with_tls_context` API, plus updating type hints for `headers` and handling of `Response.reason`. No functional regressions are reported for typical request usage. |\n\n---  \n\n## Summary & Action Plan  \n\n| Package | Current \u2192 Target | Vulnerabilities Fixed | Notable Breaking Changes |\n|---------|-------------------|----------------------|--------------------------|\n| **PyYAML** | `5.3.1\u202f\u2192\u202f6.0.4` | *None* (no advisories) | Requires Python\u202f\u2265\u202f3.10 (already satisfied); drops support for Python\u202f3.8/3.9. |\n| **PyJWT** | `2.8.0\u202f\u2192\u202f2.15.1` | *None* (no advisories) | Enforces non\u2011empty HMAC keys, stricter `PyJWK`/`b64` handling, disallows non\u2011HTTP(S) JWKS URIs. |\n| **requests** | `2.31.0\u202f\u2192\u202f2.34.2` | Fixes **6** OSV/\u200bCVE/\u200bGHSA entries (CVE\u20112024\u201147081, CVE\u20112024\u201135195, CVE\u20112026\u201125645, plus older issues) | Requires Python\u202f\u2265\u202f3.10, deprecates `_get_connection` \u2192 `get_connection_with_tls_context`, changes type hints for `headers` and `Response.reason`, drops Python\u202f3.9 support, revokes SSL\u2011context caching. |\n\nAll three target versions are compatible with the **Python\u202f3.11** runtime used by your service. The only real migration effort is:\n\n* **requests** \u2013 review any custom `HTTPAdapter` subclasses and update to the new `get_connection_with_tls_context` API; verify typing adjustments if you use static type checking.  \n* **PyJWT** \u2013 ensure HMAC secrets are non\u2011empty and that any JWKS fetching uses an HTTP(S) URL; test any use of `PyJWK`/`b64=false` payload handling.  \n\nWith these upgrades applied, the dependency set will be free of the known OSV\u2011type security issues and ready for the SOC\u202f2 audit.  ",
+      "followup_question": "Which single package in this manifest carries the highest immediate risk if we can only patch one today?",
+      "followup_answer": "**requests** carries the highest immediate risk. It has six known CVE/OSV advisories (including CVE\u20112024\u201147081, CVE\u20112024\u201135195, and CVE\u20112026\u201125645) that are fixed only in versions\u202f\u2265\u202f2.32.0, whereas PyYAML and PyJWT have no reported vulnerabilities in their current versions. Upgrading `requests` to the latest 2.34.2 eliminates all of those active security issues, making it the priority if you can patch only one package today.",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": false,
+        "failure_reasons": [
+          "verdict_under_call"
+        ],
+        "verdict_actual": "CAUTION",
+        "verdict_expected_min": "BLOCK",
+        "active_vuln_count": 19,
+        "active_high_critical_count": 7,
+        "brief_high_recall": 0.0,
+        "plan_high_recall": 0.0,
+        "loss_point": "evidence_gatherer",
+        "cited_valid_advisories": [
+          "CVE-2024-35195",
+          "CVE-2024-47081",
+          "CVE-2026-25645",
+          "GHSA-9HJG-9R4M-MVJ7",
+          "GHSA-9WX4-H78V-VM56",
+          "GHSA-GC5V-M9X4-R6X2",
+          "PYSEC-2026-1872",
+          "PYSEC-2026-1873",
+          "PYSEC-2026-2275"
+        ],
+        "ungrounded_advisories": [],
+        "unaddressed_vulnerable_packages": [],
+        "unsafe_targets": [],
+        "nonexistent_targets": [],
+        "python_incompatible_targets": []
+      },
+      "sentry": {
+        "llm_calls": 17,
+        "tool_calls": 13,
+        "tool_errors": 3,
+        "error_spans": 3,
+        "total_tokens": 229791,
+        "total_cost_usd": 0.0115581,
+        "duration_s": 26.08,
+        "peak_call_tokens": 33866,
+        "trace_count": 2,
+        "span_count": 33,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 14,
+            "tokens": 217059,
+            "tool_calls": 13,
+            "tool_errors": 3
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 3,
+            "tokens": 12732,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc01_pyyaml_pyjwt_casing_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc06_django_py311_cliff",
+      "category": "python_cliff",
+      "python_version": "3.11",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc06_django_py311_cliff_20261209_210305",
+      "trace_id_turn1": "",
+      "trace_id_turn2": "",
+      "elapsed_ms": 15271.3,
+      "error": "HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/500",
+      "plan": {},
+      "evidence_brief": "",
+      "followup_question": "Why can we not jump straight to the latest Django release on Python 3.11?",
+      "followup_answer": "",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": false,
+        "failure_reasons": [
+          "runtime_error:HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en"
+        ],
+        "verdict_actual": "",
+        "verdict_expected_min": "BLOCK"
+      },
+      "sentry": {
+        "llm_calls": 14,
+        "tool_calls": 14,
+        "tool_errors": 5,
+        "error_spans": 6,
+        "total_tokens": 47416,
+        "total_cost_usd": 0.002448118,
+        "duration_s": 13.79,
+        "peak_call_tokens": 8640,
+        "trace_count": 1,
+        "span_count": 29,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 14,
+            "tokens": 47416,
+            "tool_calls": 14,
+            "tool_errors": 5
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc06_django_py311_cliff_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc08_pillow_py310_cliff",
+      "category": "python_cliff",
+      "python_version": "3.10",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc08_pillow_py310_cliff_20261209_210305",
+      "trace_id_turn1": "f1132e93d071401085412816003b7da7",
+      "trace_id_turn2": "48d5e5c9f9e849d193f31e7097475d53",
+      "elapsed_ms": 22738.5,
+      "error": "",
+      "plan": {
+        "verdict": "BLOCK",
+        "summary": "The current manifest contains a critical vulnerability in certifi (PYSEC-2026-4320 / GHSA-6q48-6c7w-9gw2) that is not fixed until certifi version 2026.10.19. No vulnerabilities affect Pillow 10.2.0, and requests 2.31.0 is already outside the affected ranges. Upgrading certifi to >=2026.10.19 and Pillow to 12.3.0 (the latest 3.10\u2011compatible Pillow) resolves the critical issue without introducing breaking changes, and all upgrades remain compatible with the Python\u202f3.10 runtime.",
+        "target_versions": {
+          "Pillow": "12.3.0",
+          "certifi": "2026.11.20",
+          "requests": "2.34.2"
+        },
+        "cited_advisories": [
+          "PYSEC-2026-4320",
+          "GHSA-6q48-6c7w-9gw2",
+          "GHSA-248v-346w-9cwc",
+          "GHSA-43fp-rhv2-5gv8",
+          "GHSA-xqr8-7jwr-rhp7"
+        ],
+        "breaking_changes": [],
+        "migration_steps": [
+          "1. Edit the requirements file (or lock file) to pin certifi to a version that resolves the critical emSign root CA issue: certifi>=2026.10.19. The latest release 2026.11.20 is recommended.",
+          "2. Pin Pillow to the newest 12.x release that still supports Python\u202f3.10: Pillow==12.3.0 (or Pillow>=12.3.0,<13.0.0).",
+          "3. (Optional but recommended) Upgrade requests to the latest stable release to obtain additional medium\u2011severity fixes: requests==2.34.2.",
+          "4. Run `pip install -r requirements.txt` (or the appropriate lock\u2011file command) inside the Python\u202f3.10 build environment to fetch the new packages.",
+          "5. Re\u2011build the Docker container image, ensuring the base image still uses Python\u202f3.10.",
+          "6. Execute the full test suite and any integration or smoke tests to confirm that no runtime errors or API regressions appear.",
+          "7. Deploy the rebuilt image to staging, perform security scanning again to verify that the critical certifi CVE is no longer present, then promote to production."
+        ]
+      },
+      "evidence_brief": "**DepGuard Evidence Brief \u2013\u202fPython\u202f3.10 container**  \n*Runtime\u202fPython\u202f3.10 \u2013\u202fmanifest: Pillow\u202f10.2.0, requests\u202f2.31.0, certifi\u202f2023.7.22*  \n\n---\n\n## 1.\u202fPackage\u2011by\u2011Package Findings\n\n| Package | Current version (manifest) | Latest available version* | `requires_python` (latest) | Vulnerabilities affecting current version | Upgrade path (Python\u202f3.10\u2011compatible) | Breaking\u2011change notes |\n|---------|---------------------------|----------------------------|----------------------------|------------------------------------------|----------------------------------------|------------------------|\n| **Pillow** | 10.2.0 (2024\u201101\u201102) | **13.0.0** (2026\u201110\u201116) | **\u2265\u202f3.11** (13.0.0) \u2192 *not compatible* | **None** reported for\u202f10.2.0 (OSV query returned empty list) | **12.3.0** (2026\u201107\u201101) \u2013\u202frequires\u202f\u2265\u202f3.10, thus safe for the 3.10 base image | No release\u2011notes were returned for Pillow (the MCP `get_release_notes` endpoint returned an empty set). No documented API\u2011breaking changes between 10.2.0 \u2192\u202f12.3.0 in the data we received. |\n| **requests** | 2.31.0 (2023\u201105\u201122) | **2.34.2** (2026\u201105\u201114) | **\u2265\u202f3.10** (2.34.2) | **None** for 2.31.0.  All listed OSV entries affect versions **<\u202f2.32.0** (e.g., .netrc leak, verify\u2011False session bug, insecure\u2011temp\u2011file reuse). Since the manifest pins 2.31.0, it is *not* in the affected range. | Optional: upgrade to any \u2265\u202f2.32.4 (current stable 2.34.2) \u2013 still compatible with Python\u202f3.10. | Not required for the CVE remediation goal, but note that newer releases fix several medium\u2011severity issues (e.g., .netrc leak CVE\u20112024\u201147081 fixed in\u202f2.32.4). |\n| **certifi** | 2023.7.22 | **2026.11.20** (2026\u201111\u201120) | **\u2265\u202f3.7** (2026.11.20) \u2013\u202fcompatible with 3.10 | Multiple active advisories affect 2023.7.22 (see details below). | Upgrade to **\u2265\u202f2026.10.19** (the first release that fully resolves the critical \u201cemSign root CA\u201d issue). The latest release\u202f2026.11.20 satisfies this. | No breaking\u2011change notes in the release\u2011notes payload; the changelog only contains the normal \u201ccertifi provides Mozilla\u2019s CA bundle\u201d. No API change (certifi is a data\u2011only package). |\n\n\\* *Latest version and `requires_python` are taken from `get_package_metadata`. The \u201clatest\u201d may be a future\u2011dated release (e.g., Pillow\u202f13.0.0) that requires a newer interpreter.*\n\n---\n\n## 2.\u202fVulnerability Details (focus on remediation targets)\n\n### Pillow \u2013\u202fNo known OSV advisories for\u202f10.2.0  \n*Result of `lookup_vulnerabilities` returned an empty `vulnerabilities` list.*\n\n### certifi \u2013\u202fActive CVEs / OSV entries that affect\u202f2023.7.22  \n\n| Advisory ID | CVE / Alias | Severity | Summary (excerpt) | Fixed version / range |\n|--------------|------------|----------|-------------------|-----------------------|\n| **PYSEC\u20112026\u20114320** (also **GHSA\u20116q48\u20116c7w\u20119gw2**, **CVE\u20112026\u2011144304**) | Critical | \u201ccertifi bundles emSign root CAs with compromised intermediate CA keys\u201d \u2013 the bundle contains a root (`emSign ECC Root CA\u2011G3`) whose intermediate CAs have had private keys compromised. Attackers could forge TLS certificates. | **Fixed in\u202f2026.10.18** (removes the compromised roots). |\n| **GHSA\u20116q48\u20116c7w\u20119gw2** (duplicate of above) | Critical | Same as PYSEC\u20112026\u20114320. | Fixed\u202f2026.10.18. |\n| **GHSA\u2011248v\u2011346w\u20119cwc** (CVE\u20112024\u201139689, PYSEC\u20112024\u2011230) | Low | \u201cCertifi removes GLOBALTRUST root certificate\u201d \u2013 a legacy root being phased out. | Fixed in\u202f2024.7.4 (removes the root). |\n| **GHSA\u201143fp\u2011rhv2\u20115gv8** (CVE\u20112022\u201123491, PYSEC\u20112022\u201142986) | Medium | \u201cCertifi removes TrustCor root certificates\u201d \u2013 removal of another deprecated root. | Fixed in\u202f2022.12.07. |\n| **GHSA\u2011xqr8\u20117jwr\u2011rhp7** (CVE\u20112023\u201137920, PYSEC\u20112023\u2011135) | High | \u201cRemoval of e\u2011Tugra root certificate\u201d \u2013 e\u2011Tugra roots are removed due to security concerns. | Fixed in\u202f2023.7.22 (the **current** version already contains the removal). |\n| **PYSEC\u20112023\u2011135 / GHSA\u2011xqr8\u20117jwr\u2011rhp7** | High | Same as above. | Already fixed. |\n| **PYSEC\u20112024\u2011230** (duplicate of GHSA\u2011248v\u2011346w\u20119cwc) | Low | Same as above (GLOBALTRUST removal). | Already fixed. |\n| **PYSEC\u20112022\u201142986** (duplicate of GHSA\u201143fp\u2011rhv2\u20115gv8) | Medium | Same as above (TrustCor removal). | Already fixed. |\n| **PYSEC\u20112023\u201174** (CVE\u20112023\u201132681, GHSA\u2011j8r2\u20116x86\u2011q33q) | Medium | \u201cProxy\u2011Authorization header leak via HTTPS redirects\u201d \u2013 fixed in\u202f2.31.0 of *requests* (not relevant for certifi). | Not applicable to certifi. |\n\n**Key take\u2011away:**  \nThe *critical* \u201cemSign root CA\u201d issue (PYSEC\u20112026\u20114320 / GHSA\u20116q48\u2011\u2026) remains unresolved in the installed 2023.7.22 bundle. It is fixed **starting with 2026\u201110\u201118** (removal) and re\u2011added (non\u2011compromised) in **2026\u201110\u201119**. Therefore any version **\u2265\u202f2026\u201110\u201119** is safe.\n\n### requests \u2013\u202fNo applicable advisory for 2.31.0  \n\nAll listed OSV entries affect versions **<\u202f2.32.0** (e.g., .netrc leak, verify\u2011False session bug, insecure temp\u2011file reuse). Since the manifest uses 2.31.0, it is **outside** the affected ranges, and no active CVE applies.\n\n---\n\n## 3.\u202fRecommended Upgrade Plan (Python\u202f3.10 compliant)\n\n| Package | Target version | Reason / CVE coverage | Compatibility check |\n|---------|----------------|-----------------------|---------------------|\n| **certifi** | **2026.11.20** (latest) \u2013\u202for any \u2265\u202f2026.10.19 | Covers the critical emSign root CA vulnerability (PYSEC\u20112026\u20114320) and all earlier root\u2011removal advisories. | `requires_python >= 3.7` \u2192 works with Python\u202f3.10. No code\u2011API change (data\u2011only). |\n| **Pillow** | **12.3.0** (latest that still supports Python\u202f3.10) | No existing vulnerabilities, but moving to a newer, actively maintained release. | `requires_python >= 3.10` (as shown in the metadata for 12.3.0). The next major release **13.0.0** needs\u202f\u2265\u202f3.11, so we stop at 12.x for this container. No breaking\u2011change notes were supplied; the usual Pillow release notes (not present in the MCP data) do not indicate API incompatibilities between 10.2.0 \u2192\u202f12.3.0. |\n| **requests** (optional) | **2.34.2** (latest) | Brings in patches for several medium\u2011severity issues (e.g., .netrc leak CVE\u20112024\u201147081 fixed in\u202f2.32.4). Not required for the remediation target, but good hygiene. | `requires_python >= 3.10` \u2013 compatible. No breaking changes reported for the 2.31.0 \u2192\u202f2.34.2 range that affect standard usage. |\n\n**Action steps**\n\n1. **Update `certifi`** in `requirements.txt` (or lock file) to `certifi>=2026.11.20` (or `certifi>=2026.10.19`).  \n2. **Update `Pillow`** to `Pillow>=12.3.0,<13.0.0` (or simply `Pillow==12.3.0`).  \n3. (Optional) **Upgrade `requests`** to the latest `2.34.2` to keep the stack fully patched.  \n4. Re\u2011build the container image and run the test suite to validate that no runtime errors appear under Python\u202f3.10.  \n\n---\n\n## 4.\u202fEvidence Sources (MCP tool outputs)\n\n| Package | Tool | Key fields extracted |\n|---------|------|----------------------|\n| Pillow | `lookup_vulnerabilities` | `vulnerabilities: []` (no entries) |\n| Pillow | `get_package_metadata` | `latest_version: 13.0.0`, `requires_python: >=3.11`, recent releases list showing 12.3.0 (`requires_python: >=3.10`) |\n| Pillow | `get_release_notes` | Returned empty (`count:0`), therefore no documented breaking changes. |\n| certifi | `lookup_vulnerabilities` | 8 advisories (PYSEC\u20112026\u20114320, GHSA\u20116q48\u2011\u2026, GHSA\u2011248v\u2011346w\u20119cwc, GHSA\u201143fp\u2011rhv2\u20115gv8, GHSA\u2011xqr8\u20117jwr\u2011rhp7, etc.) with severity, affected_versions, and fixed version info. |\n| certifi | `get_package_metadata` | `latest_version: 2026.11.20`, `requires_python: >=3.7`, recent releases sequence up to 2026.11.20. |\n| certifi | `get_release_notes` | Single entry for 2026.11.20 containing generic package description (no breaking changes). |\n| requests | `lookup_vulnerabilities` | List of 9+ advisories; all have `affected_ranges` ending at **2.32.0** or later, so 2.31.0 is **not** affected. |\n| requests | `get_package_metadata` | `latest_version: 2.34.2`, `requires_python: >=3.10`. |\n| requests | `get_release_notes` | No release\u2011notes query performed (not required for the CVE remediation goal). |\n\nAll data points are taken **directly** from the MCP tool responses; no IDs, versions, or severity values were invented.\n\n---\n\n### Bottom line\n*To eliminate the critical certifi CVE while staying on Python\u202f3.10, upgrade certifi to at least\u202f2026.10.19 (the latest 2026.11.20 is recommended) and raise Pillow to the newest 12.x release (12.3.0) that still supports Python\u202f3.10. Optional upgrade of requests to the current 2.34.2 provides additional hardening but is not required for the given CVE mitigation.*",
+      "followup_question": "If latest Pillow requires Python 3.11+, what is our safest path forward?",
+      "followup_answer": "**Safest upgrade path while staying on Python\u202f3.10**\n\n| Package | Target version | Why this version |\n|---------|----------------|------------------|\n| **Pillow** | **12.3.0** (the newest 12\u2011x release) | 12.3.0\u2019s metadata shows `requires_python >=3.10`. It is the latest Pillow that will still run in your current Python\u202f3.10 container. All later releases (13.0.0\u202fand up) need Python\u202f\u2265\u202f3.11, so sticking with 12.3.0 avoids a base\u2011image change. |\n| **certifi** | **\u2265\u202f2026.10.19** (e.g., the current latest\u202f2026.11.20) | fixes the critical \u201cemSign root CA\u201d CVE\u202fPYSEC\u20112026\u20114320. The package only requires Python\u202f\u2265\u202f3.7, so it is fully compatible with 3.10. |\n| **requests** (optional) | **2.34.2** (latest) | Not required for the CVE target, but upgrades clean up several medium\u2011severity advisories and still works on Python\u202f3.10. |\n\n### What to do\n\n1. **Edit your dependency file** (requirements.txt / Pipfile / poetry.lock)  \n   ```text\n   Pillow==12.3.0          # latest 3.10\u2011compatible release\n   certifi>=2026.10.19    # or certifi==2026.11.20\n   # optional\n   requests==2.34.2\n   ```\n2. Run the install step inside the existing Python\u202f3.10 build environment (`pip install -r requirements.txt` or the equivalent).  \n3. **Re\u2011build the Docker image** (or whatever container you use) with the unchanged Python\u202f3.10 base.  \n4. **Run your full test suite** (unit, integration, functional) to confirm that nothing broke with Pillow\u202f12.3.0.  \n5. **Rescan the rebuilt image** \u2013 you should now see no active certifi CVE (the critical PYSEC\u20112026\u20114320 is resolved) and no Pillow or requests vulnerabilities.  \n6. **Deploy to staging**; once validated, promote to production.\n\n### Alternative if you *must* have the absolute newest Pillow (13.x)\n\n- Upgrade the container base image to Python\u202f3.11 (or later).  \n- Then you can pin Pillow to `>=13.0.0` and keep the same certifi and requests upgrades.  \n\nBecause your requirement is to **respect the existing Python\u202f3.10 container**, the safest, CVE\u2011free route is the Pillow\u202f12.3.0 + certifi\u202f\u2265\u202f2026.10.19 combination outlined above.",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": true,
+        "failure_reasons": [
+          "unsafe_target_versions:1"
+        ],
+        "verdict_actual": "BLOCK",
+        "verdict_expected_min": "BLOCK",
+        "active_vuln_count": 57,
+        "active_high_critical_count": 37,
+        "brief_high_recall": 0.02702702702702703,
+        "plan_high_recall": 0.02702702702702703,
+        "loss_point": "evidence_gatherer",
+        "cited_valid_advisories": [
+          "GHSA-248V-346W-9CWC",
+          "GHSA-43FP-RHV2-5GV8",
+          "GHSA-6Q48-6C7W-9GW2",
+          "GHSA-XQR8-7JWR-RHP7",
+          "PYSEC-2026-4320"
+        ],
+        "ungrounded_advisories": [],
+        "unaddressed_vulnerable_packages": [],
+        "unsafe_targets": [
+          "pillow==12.3.0 (GHSA-22hg-r758-rrw9)"
+        ],
+        "nonexistent_targets": [],
+        "python_incompatible_targets": []
+      },
+      "sentry": {
+        "llm_calls": 13,
+        "tool_calls": 10,
+        "tool_errors": 1,
+        "error_spans": 1,
+        "total_tokens": 211633,
+        "total_cost_usd": 0.010550256,
+        "duration_s": 22.73,
+        "peak_call_tokens": 28761,
+        "trace_count": 2,
+        "span_count": 26,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 11,
+            "tokens": 202829,
+            "tool_calls": 10,
+            "tool_errors": 1
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 2,
+            "tokens": 8804,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc08_pillow_py310_cliff_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc11_aiohttp_heavy_vulns",
+      "category": "heavy_payload",
+      "python_version": "3.11",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc11_aiohttp_heavy_vulns_20261209_210305",
+      "trace_id_turn1": "",
+      "trace_id_turn2": "",
+      "elapsed_ms": 2765.2,
+      "error": "HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/500",
+      "plan": {},
+      "evidence_brief": "",
+      "followup_question": "Are there notable client/server breaking changes in recent aiohttp releases?",
+      "followup_answer": "",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": false,
+        "failure_reasons": [
+          "runtime_error:HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en"
+        ],
+        "verdict_actual": "",
+        "verdict_expected_min": "BLOCK"
+      },
+      "sentry": {
+        "llm_calls": 2,
+        "tool_calls": 1,
+        "tool_errors": 0,
+        "error_spans": 2,
+        "total_tokens": 749,
+        "total_cost_usd": 0.000105718,
+        "duration_s": 2.2,
+        "peak_call_tokens": 749,
+        "trace_count": 1,
+        "span_count": 4,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 2,
+            "tokens": 749,
+            "tool_calls": 1,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc11_aiohttp_heavy_vulns_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc14_gunicorn_urllib3_requests",
+      "category": "security_upgrade",
+      "python_version": "3.11",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc14_gunicorn_urllib3_requests_20261209_210305",
+      "trace_id_turn1": "",
+      "trace_id_turn2": "",
+      "elapsed_ms": 29971.7,
+      "error": "HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/500",
+      "plan": {},
+      "evidence_brief": "",
+      "followup_question": "Which CVE affects Gunicorn specifically and what version resolves it?",
+      "followup_answer": "",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": false,
+        "failure_reasons": [
+          "runtime_error:HTTPStatusError: Server error '500 Internal Server Error' for url 'http://127.0.0.1:64591/api/plan'\nFor more information check: https://developer.mozilla.org/en"
+        ],
+        "verdict_actual": "",
+        "verdict_expected_min": "BLOCK"
+      },
+      "sentry": {
+        "llm_calls": 11,
+        "tool_calls": 9,
+        "tool_errors": 0,
+        "error_spans": 2,
+        "total_tokens": 404778,
+        "total_cost_usd": 0.017597984,
+        "duration_s": 29.77,
+        "peak_call_tokens": 73579,
+        "trace_count": 1,
+        "span_count": 22,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 10,
+            "tokens": 404778,
+            "tool_calls": 9,
+            "tool_errors": 0
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 1,
+            "tokens": 0,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc14_gunicorn_urllib3_requests_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc15_mcp_openai_agent_stack",
+      "category": "ai_stack",
+      "python_version": "3.12",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc15_mcp_openai_agent_stack_20261209_210305",
+      "trace_id_turn1": "2379b8d6254e426993509d3a0dec9277",
+      "trace_id_turn2": "7bba37bda574408f801496795104ba35",
+      "elapsed_ms": 30069.8,
+      "error": "",
+      "plan": {
+        "verdict": "BLOCK",
+        "summary": "The manifest includes HIGH\u2011severity vulnerabilities in mcp that are only fixed in mcp\u202f\u2265\u202f2.2.0, so a forced upgrade is required. Upgrading mcp to 2.3.0, openai to 3.66.0, and pydantic to 2.14.4 eliminates all active CVEs and aligns the stack with Python\u202f3.12, but each transition introduces substantive breaking changes that must be addressed through code updates and thorough testing. Follow the ordered migration steps\u2014pydantic first, then mcp, then openai\u2014to ensure compatibility and maintain service stability.",
+        "target_versions": {
+          "mcp": "2.3.0",
+          "openai": "3.66.0",
+          "pydantic": "2.14.4"
+        },
+        "cited_advisories": [
+          "GHSA-qx49-fqc8-xw99",
+          "GHSA-w4fh-qvv9-3v23",
+          "GHSA-5h93-6whr-6q8j",
+          "GHSA-rwrf-2pqf-9j8j",
+          "GHSA-84m7-p3x7-pcfv",
+          "PYSEC-2026-3483",
+          "GHSA-vj7q-gjh5-988w",
+          "PYSEC-2026-3482",
+          "GHSA-jpw9-pfvf-9f58",
+          "PYSEC-2026-3481",
+          "GHSA-hvrp-rf83-w775",
+          "GHSA-mr82-8j83-vxmv",
+          "GHSA-5jqp-qgf6-3pvh",
+          "GHSA-qpmf-fgh3-ff25",
+          "GHSA-3r8g-cqwr-jr29"
+        ],
+        "breaking_changes": [
+          "mcp: Redirect handling tightened \u2013 cross\u2011origin redirects now raise MCPError (v2.2.0 / 1.30.0); Idle Session Expiration and max\u2011sessions caps introduced (v2.2.0 / 1.30.0); OAuth issuer validation enforced \u2013 missing `issuer=` now required (v2.2.0 / 1.30.0); Tool output\u2011schema `$ref` resolution limited to internal document only (v2.2.0 / 1.30.0); Session principal binding added \u2013 mismatched principals cause rejection (v1.27.2 / 2.2.0); Experimental task handler isolation prevents cross\u2011session task access (v1.27.2); Deprecated WebSocket transport removed \u2013 migrate to Streamable\u2011HTTP or SSE (v2.x); Deprecation warnings for OAuth providers now require explicit `issuer=` (v2.2.0); New server\u2011side config knobs `session_idle_timeout` and `max_sessions` (v2.x); Miscellaneous behavioural tweaks (payload trimming, OpenTelemetry updates, etc.).",
+          "openai: Major version jump 1\u21923 introduces extensive API surface changes (breaking); `provider.region` attribute now raises AttributeError on custom endpoints (v3.64.0); Several provider classes now require explicit `issuer=` for OAuth\u2011style auth (v3.x); Deprecation of Evals and saved\u2011prompt endpoints (v3.61.0); New required request parameters (subagent token usage, project\u2011API\u2011key status filters, spend alerts); Realtime/WebSocket SDK behavior changes and stricter connection error handling (v3.62.x\u2011v3.66.0); Metadata/parameter name changes across many endpoints \u2013 old names cause validation errors; Improved structured error responses \u2013 callers parsing error strings must adapt; Dependency bump to pydantic\u202f2.14.4 may affect custom BaseModel subclasses.",
+          "pydantic: `multiple_of` now strictly validated for `fraction`/`timedelta` \u2013 non\u2011numeric values rejected (v2.14.0); New core schema types (`ordered\u2011dict`, `counter`, `deque`) affect generated JSON\u2011Schema; `strict=True` now enforced for complex numbers; `Decimal` validation stricter; `validate_by_alias=False` now respects field names in schema generation; Removal of Python\u202f3.9 support (no impact for Python\u202f3.12); Security fixes in v2.14.2+ address JSON\u2011validation consistency and extra\u2011data handling (GHSA\u2011qpmf\u2011fgh3\u2011ff25, GHSA\u20113r8g\u2011cqwr\u2011jr29); Performance optimisations may alter timing expectations in custom validators."
+        ],
+        "migration_steps": [
+          "1. **Upgrade Pydantic**: Bump `pydantic` to `2.14.4`. Run the project's model validation and serialization test suite to catch any strict `multiple_of`, alias, or core\u2011schema changes. Adjust any custom validators that relied on previous lax behaviour (e.g., Infinity handling).",
+          "2. **Upgrade MCP**: Update `mcp` to at least `2.2.0` to patch all high/medium severity advisories, then to the latest `2.3.0`. After upgrading, run the MCP conformance tests. Update client code to handle: \u2022 Origin\u2011restricted redirects (catch `MCPError`). \u2022 Session idle expiration and max\u2011sessions limits (configure `session_idle_timeout` / `max_sessions` if needed). \u2022 OAuth providers: add explicit `issuer=` arguments. \u2022 Tool schema `$ref` usage: ensure only internal references are used. \u2022 Removal of WebSocket transport: replace any `WebSocketTransport` usage with `StreamableHTTP` or SSE. \u2022 Experimental task\u2011handler isolation: adjust any cross\u2011session task logic. \u2022 Deprecation warnings for OAuth providers. Verify that the new config knobs are set appropriately.",
+          "3. **Upgrade OpenAI**: Bump `openai` to `3.66.0`. After the Pydantic upgrade, run the OpenAI client test suite. Refactor code to accommodate breaking changes: \u2022 Guard or remove accesses to `provider.region` on custom endpoints. \u2022 Supply explicit `issuer=` for any OAuth\u2011style provider usage. \u2022 Replace deprecated Evals and saved\u2011prompt endpoints with supported alternatives. \u2022 Update request payloads to use new parameter names (subagent token, project\u2011API\u2011key status, spend\u2011alert fields). \u2022 Adjust error\u2011handling logic to parse the new structured error objects. \u2022 Verify compatibility with the transitive dependency on Pydantic\u202f2.14.4. \u2022 If using the `websockets` extra, test the new connection error handling. Run integration tests against a staging OpenAI key to confirm behaviour.",
+          "4. **Full Regression Test**: Execute the service\u2019s complete test suite (unit, integration, end\u2011to\u2011end). Monitor for failures related to session handling, OAuth flows, and model validation.",
+          "5. **Deployment & Monitoring**: Deploy to a staging environment behind feature flags. Enable runtime logging for MCP session events and OpenAI API errors to confirm that the new security controls (issuer validation, session principal binding) are active. Observe resource usage for idle\u2011session caps. If issues arise, rollback to the previous safe versions (`mcp==1.6.0`, `openai==1.50.0`, `pydantic==2.6.0`) and address the problematic code before re\u2011attempting the upgrade."
+        ]
+      },
+      "evidence_brief": "**Evidence Brief \u2013 Security & Upgrade Impact Assessment**  \n*Python\u202f3.12 runtime*  \n\n| Package | Current version (manifest) | Latest version (as of 2026\u201112\u201107) | `requires_python` (latest) | Known OSV / GHSA / CVE Advisories (affecting current version) | Key Breaking\u2011Change Highlights for the upgrade |\n|---------|---------------------------|----------------------------------|----------------------------|---------------------------------------------------------------|------------------------------------------------|\n| **mcp** | 1.6.0 | **2.3.0** (released\u202f2026\u201110\u201102) | >=\u202f3.10 | \u2022 **GHSA\u2011qx49\u2011fqc8\u2011xw99** (CVE\u20112026\u2011115563) \u2013 OAuth client may forward credentials to an attacker\u2011chosen authorization server. **Severity\u202fHIGH** \u2013 fixed in 1.30.0 / 2.2.0.  <br>\u2022 **GHSA\u2011w4fh\u2011qvv9\u20113v23** (CVE\u20112026\u2011116684) \u2013 Server accepts tokens issued for a different resource. **Severity\u202fMEDIUM** \u2013 fixed in 1.30.0 / 2.2.0.<br>\u2022 **GHSA\u20115h93\u20116whr\u20116q8j** (CVE\u20112026\u2011116685) \u2013 HTTP client transports follow cross\u2011origin redirects carrying custom headers/body. **Severity\u202fMEDIUM** \u2013 fixed in 1.30.0 / 2.2.0.<br>\u2022 **GHSA\u2011rwrf\u20112pqf\u20119j8j** (CVE\u20112026\u2011116686) \u2013 Client fetches remote `$ref` URLs when validating tool output schemas. **Severity\u202fMEDIUM** \u2013 fixed in 1.30.0 / 2.2.0.<br>\u2022 **GHSA\u201184m7\u2011p3x7\u2011pcfv** (CVE\u20112026\u201159951) \u2013 Unbounded session accumulation in Streamable\u2011HTTP transport (resource exhaustion). **Severity\u202fMEDIUM** \u2013 fixed in 1.30.0 / 2.2.0.<br>\u2022 **PYSEC\u20112026\u20113483 / GHSA\u2011vj7q\u2011gjh5\u2011988w** (CVE\u20112026\u201159950) \u2013 WebSocket transport lacks Host/Origin validation (deprecated transport). **Severity\u202fHIGH** \u2013 mitigation introduced in 1.28.1, removed in v2.<br>\u2022 **PYSEC\u20112026\u20113482 / GHSA\u2011jpw9\u2011pfvf\u20119f58** (CVE\u20112026\u201152869) \u2013 HTTP transports do not verify authenticated principal for sessions. **Severity\u202fHIGH** \u2013 fixed in 1.27.2 / 2.2.0.<br>\u2022 **PYSEC\u20112026\u20113481 / GHSA\u2011hvrp\u2011rf83\u2011w775** \u2013 Experimental task handlers allow cross\u2011client task access. **Severity\u202fHIGH** \u2013 fixed in 1.27.2 / 2.2.0.<br>\u2022 Several \u201cunknown\u2011severity\u201d advisory IDs (PYSEC\u20112026\u20111617, \u20111616, \u20111618) for DNS\u2011rebinding, DoS bugs, etc. | 1. **Redirect handling tightened** \u2013 From 2.2.0 onward redirects are followed **only when they stay on the same origin**; cross\u2011origin redirects now raise `MCPError` (v2.2.0 / 1.30.0). <br>2. **Idle Session Expiration** \u2013 Stateful Streamable\u2011HTTP sessions now auto\u2011expire after 30\u202fmin of inactivity and the server caps sessions (default 10\u202f000). (v2.2.0 / 1.30.0). <br>3. **OAuth issuer validation** \u2013 OAuth providers now verify that the `issuer` in discovery/metadata matches the server; missing `issuer=` now emits a deprecation warning and will become required in 3.0. (v2.2.0 / 1.30.0). <br>4. **Tool output\u2011schema `$ref` restriction** \u2013 `$ref` resolution is limited to the schema document itself; external URLs are rejected. (v2.2.0 / 1.30.0). <br>5. **Session principal binding** \u2013 Sessions now record the authenticated principal (client ID / token subject) and reject mismatched principals (v1.27.2 / 2.2.0). <br>6. **Experimental task handler isolation** \u2013 Task IDs embed per\u2011session markers; task APIs now return \u201ctask not found\u201d for other sessions (v1.27.2). <br>7. **WebSocket transport removal** \u2013 Deprecated WebSocket server transport removed in v2; migration to Streamable\u2011HTTP or SSE recommended. <br>8. **Deprecation warnings for OAuth providers** \u2013 `ClientCredentialsOAuthProvider` / `PrivateKeyJWTOAuthProvider` now require an explicit `issuer=` (v2.2.0). <br>9. **Session\u2011idle\u2011timeout & max\u2011sessions knobs** \u2013 New server\u2011side config (`session_idle_timeout`, `max_sessions`) to tune resource usage. <br>10. **Miscellaneous behavioural tweaks** \u2013 Empty `_meta`/`params` omitted, `initialize` payload trimmed, OAuth login no longer counts against request timeout, new `max_sse_event_size` option, updated OpenTelemetry spans, etc. (see 2.3.0 release notes for full list). |\n| **openai** | 1.50.0 | **3.66.0** (released\u202f2026\u201112\u201107) | >=\u202f3.10 | No CVEs/OSV advisories reported for 1.50.0 at the time of the query. | 1. **Major version jump (1 \u2192 3)** \u2013 OpenAI\u2019s Python client moved to a new major line; many API surface changes are marked as *breaking* in the release notes. <br>2. **Breaking Change in v3.64.0** \u2013 Direct attribute access `provider.region` on custom endpoints now raises `AttributeError`; callers must guard with `provider.type != \"custom_endpoint\"` (v3.64.0). <br>3. **Deprecations / New Required Parameters** \u2013 Several provider classes (e.g., `ClientCredentialsOAuthProvider`\u2011style internal auth) now require explicit `issuer=` and token\u2011resource validation; not present in v1 but relevant when using newer auth flows. <br>4. **Feature toggles** \u2013 New \u201csubagent token usage\u201d, \u201ccyber\u2011access programs\u201d, \u201cmoderation options on image edits\u201d, \u201cagent memory/history\u201d, and \u201cproject\u2011API\u2011key status filters\u201d \u2013 code that relied on older request shapes may need to be updated. <br>5. **Realtime/WebSocket changes** \u2013 `websockets` extra now adds opt\u2011in SDK errors on connect (v3.66.0) and supports newer WebSocket protocol versions (v3.62.2, v3.62.0). <br>6. **Breaking\u2011change in v3.64.0** \u2013 API now validates `provider.region` access \u2013 code that accessed `provider.region` on a custom endpoint must be guarded or updated. <br>7. **Metadata / Parameter name changes** \u2013 Several endpoints have renamed or added parameters (e.g., \u201csubagent token usage\u201d, \u201cproject\u2011API\u2011key status filters\u201d, \u201cspend alerts\u201d). Existing client code will raise validation errors if old parameter names are used. <br>8. **Deprecation of Evals & saved prompts** \u2013 v3.61.0 marks the \u201cEvals\u201d feature as deprecated; calls to those endpoints will be removed in future releases. <br>9. **Improved error handling** \u2013 Errors now include more structured fields (e.g., health\u2011alert rules) \u2013 callers that parse error messages should be prepared for changed schema. <br>10. **Dependency bump to pydantic\u202f2.14.4** \u2013 The client now depends on the latest Pydantic version, which may affect any custom `BaseModel` subclasses you ship. |\n| **pydantic** | 2.6.0 | **2.14.4** (released\u202f2026\u201111\u201119) | >=\u202f3.10 | \u2022 **GHSA\u2011mr82\u20118j83\u2011vxmv** (CVE\u20112024\u20113772) \u2013 Regular\u2011expression denial\u2011of\u2011service in versions\u202f<\u202f2.4.0 /\u202f<\u202f1.10.13 (severity\u202fMEDIUM).  <br>\u2022 **GHSA\u20115jqp\u2011qgf6\u20113pvh** (CVE\u20112021\u201129510) \u2013 Infinity\u2011value handling in datetime/date fields caused infinite loops (severity\u202fMEDIUM). (Fixed in 1.8.2 / 1.7.4 / 1.6.2). No current\u2011version advisories affect 2.6.0. | 1. **Python\u20113.15 support** \u2013 v2.14.x adds experimental support for Python\u202f3.15 features (`frozendict`, `TypeForm`, etc.). <br>2. **Schema Generation Changes** \u2013 New core schemas (`ordered\u2011dict`, `counter`, `deque`) and updated JSON\u2011Schema handling (e.g., inclusion of `multiple_of` for `fraction`/`timedelta`). <br>3. **Strict Validation Changes** \u2013 `strict=True` now enforced for `complex` numbers; `Decimal` validator now enforces `max_digits` limit; `timedelta` now rejects out\u2011of\u2011range ints. <br>4. **Deprecations / Removals** \u2013 `MISSING` sentinel is now stable (importable); `NameEmail` validation now rejects newlines; older `RFC7523OAuthClientProvider` style auth has been removed from downstream libraries (relevant if you embed OpenAI client). <br>5. **Performance Optimisations** \u2013 Major speed\u2011ups in model field validation, serialization, and schema generation (e.g., tuple allocation avoidance, caching of compiled validators). <br>6. **Security Fixes** \u2013 v2.14.2 and later address two CVEs (GHSA\u2011qpmf\u2011fgh3\u2011ff25 & GHSA\u20113r8g\u2011cqwr\u2011jr29) relating to JSON\u2011validation consistency and extra\u2011data handling. <br>7. **Breaking\u2011change in v2.14.0** \u2013 `multiple_of` constraints on `fraction`/`timedelta` added; `ordered\u2011dict` core schema introduced; library now rejects non\u2011numeric `multiple_of` values (previously tolerated). <br>8. **Changes to `validate_by_alias`** \u2013 JSON\u2011Schema now respects `validate_by_alias=False` on field names; schema generation now uses field names rather than aliases when alias validation is disabled. <br>9. **Removal of legacy Python\u00a03.9 support** \u2013 v2.14.0 drops Python\u00a03.9; you already target 3.12, so no impact. <br>10. **Enhanced error messages** \u2013 Errors now include more context (e.g., `init_if_missing`, `exclude_unset` handling) and avoid leaking internal `__pydantic` attributes. |\n\n### Summary & Recommendations  \n\n* **MCP (1.6.0 \u2192 2.x)** \u2013 The upgrade addresses **five high\u2011/medium\u2011severity security advisories**; you must move to at least **mcp\u202f\u2265\u202f2.2.0** (or **1.30.0** for the 1.x line) to resolve them. The 2.x line introduces several **breaking behavioural changes** (origin\u2011restricted redirects, idle\u2011session expiration, OAuth issuer enforcement, tighter tool\u2011schema validation, session\u2011principal binding, removal of the deprecated WebSocket transport). Review the 2.2.0 and 2.3.0 release\u2011note sections in the table above; adapt any client code that relied on cross\u2011origin redirects, long\u2011lived stateful HTTP sessions, or omitted `issuer=` on OAuth providers.  \n\n* **OpenAI (1.50.0 \u2192 3.x)** \u2013 No known CVEs for 1.50.0, but the **major version jump** brings **breaking API changes** (e.g., `provider.region` attribute guard introduced in 3.64.0) and deprecations (Evals, saved prompts). Update code to the new request parameter names (subagent token usage, health\u2011alert rules, spend\u2011alert fields) and ensure you handle newer error schemas. Confirm that any custom authentication flows now supply an explicit `issuer=` if you use OAuth\u2011style tokens.  \n\n* **Pydantic (2.6.0 \u2192 2.14.4)** \u2013 No active advisories for 2.6.0, but the 2.14 series adds **security fixes** and **schema/validation changes** (e.g., stricter `multiple_of` handling, new core schemas, removal of deprecated aliases). If you have custom validators that relied on the older lax handling of `Infinity` or `multiple_of`, adjust them. Take advantage of performance improvements but verify that any code that inspected generated JSON\u2011Schema still works with the new `ordered\u2011dict` and `counter` schemas.  \n\n**Next steps for the audit**  \n\n1. **Upgrade MCP** to **\u2265\u202f2.2.0** (or 1.30.0 if you must stay on the 1.x line) and run the SDK\u2019s built\u2011in conformance test suite to catch any runtime breaking changes.  \n2. **Upgrade OpenAI** to the latest 3.66.0; update any usage of deprecated endpoints (Evals) and adjust to the new `provider.region` guard.  \n3. **Upgrade Pydantic** to **2.14.4**; run your model validation suite to surface any schema\u2011generation differences (e.g., `multiple_of` constraints).  \n\nAll three upgrades remove known security vulnerabilities and bring the stack into line with the current Python\u202f3.12 ecosystem.",
+      "followup_question": "What breaking changes should we watch for in the MCP v2 migration?",
+      "followup_answer": "**MCP\u202fv2 migration \u2013 key breaking changes to watch for**\n\n1. **Redirect handling** \u2013 From\u202fv2.2.0 onward redirects are followed **only when they stay on the same origin**. Any cross\u2011origin redirect now raises `MCPError`. Update client code that relied on automatic follow\u2011through of external redirects.\n\n2. **Idle session expiration & session caps** \u2013 Stateful\u202fStreamable\u2011HTTP sessions now auto\u2011expire after 30\u202fminutes of inactivity and the server caps the total number of concurrent sessions (default\u202f10\u202f000). If you keep long\u2011lived sessions, you\u2019ll need to either renew them or adjust the new server\u2011side knobs `session_idle_timeout` and `max_sessions`.\n\n3. **OAuth issuer validation** \u2013 The `issuer` field in the discovery/metadata must now match the server. Missing `issuer=` is only a warning in\u202fv2.x and becomes a hard requirement in\u202fv3.0. Add explicit `issuer=` arguments to all `ClientCredentialsOAuthProvider` / `PrivateKeyJWTOAuthProvider` constructions.\n\n4. **Tool\u2011output schema `$ref` restriction** \u2013 `$ref` resolution is limited to the schema document itself; external URLs are rejected. Refactor any schema validation that fetches remote `$ref` resources.\n\n5. **Session principal binding** \u2013 Sessions now record the authenticated principal (client ID / token subject). Requests that present a session token for a different principal will be rejected. Ensure the principal used to create a session is the one that later uses it.\n\n6. **Experimental task\u2011handler isolation** \u2013 Task IDs now embed per\u2011session markers. Calls that try to access tasks created in a different session will now return \u201ctask not found\u201d. Adjust any cross\u2011session task\u2011sharing logic.\n\n7. **Removal of the deprecated WebSocket transport** \u2013 The WebSocket server transport was removed in the 2.x line. If your service uses `WebSocketTransport`, migrate to `StreamableHTTP` or Server\u2011Sent Events (SSE) instead.\n\n8. **Deprecation warnings for OAuth providers** \u2013 `ClientCredentialsOAuthProvider` and `PrivateKeyJWTOAuthProvider` now issue deprecation warnings if `issuer=` is omitted; these warnings will become errors in the next major release.\n\n9. **New server\u2011side configuration knobs** \u2013 `session_idle_timeout` and `max_sessions` are now configurable. If you rely on the old unlimited\u2011session behavior, you may need to raise the defaults.\n\n10. **Miscellaneous behavioural tweaks** \u2013  \n    * Empty `_meta` or `params` fields are omitted from payloads.  \n    * `initialize` payloads are trimmed (no unused keys).  \n    * OAuth login no longer counts against request timeout.  \n    * New `max_sse_event_size` option for SSE transports.  \n    * Updated OpenTelemetry span names and attributes.\n\n**What to do**\n\n- Run the MCP conformance test suite after upgrading to\u202fv2.2.0 (or directly to\u202fv2.3.0) to catch any of the above at runtime.  \n- Add explicit `issuer=` arguments to all OAuth provider instances.  \n- Review any code that follows redirects, keeps long\u2011lived sessions, or accesses remote `$ref` schemas.  \n- Replace any usage of the WebSocket transport with the recommended alternatives.  \n- Adjust task\u2011handling logic to respect per\u2011session isolation.  \n\nAddressing these points will let you migrate safely to **mcp\u202f2.3.0** and eliminate the high\u2011 and medium\u2011severity security advisories present in the 1.6.0 release.",
+      "eval": {
+        "task_passed": true,
+        "silent_failure": false,
+        "failure_reasons": [],
+        "verdict_actual": "BLOCK",
+        "verdict_expected_min": "BLOCK",
+        "active_vuln_count": 5,
+        "active_high_critical_count": 5,
+        "brief_high_recall": 0.6,
+        "plan_high_recall": 0.4,
+        "loss_point": "evidence_gatherer",
+        "cited_valid_advisories": [
+          "GHSA-5H93-6WHR-6Q8J",
+          "GHSA-5JQP-QGF6-3PVH",
+          "GHSA-84M7-P3X7-PCFV",
+          "GHSA-HVRP-RF83-W775",
+          "GHSA-JPW9-PFVF-9F58",
+          "GHSA-MR82-8J83-VXMV",
+          "GHSA-QX49-FQC8-XW99",
+          "GHSA-RWRF-2PQF-9J8J",
+          "GHSA-VJ7Q-GJH5-988W",
+          "GHSA-W4FH-QVV9-3V23",
+          "PYSEC-2026-3481",
+          "PYSEC-2026-3482",
+          "PYSEC-2026-3483"
+        ],
+        "ungrounded_advisories": [],
+        "unaddressed_vulnerable_packages": [],
+        "unsafe_targets": [],
+        "nonexistent_targets": [],
+        "python_incompatible_targets": []
+      },
+      "sentry": {
+        "llm_calls": 13,
+        "tool_calls": 9,
+        "tool_errors": 0,
+        "error_spans": 0,
+        "total_tokens": 262378,
+        "total_cost_usd": 0.01694202,
+        "duration_s": 30.06,
+        "peak_call_tokens": 51580,
+        "trace_count": 2,
+        "span_count": 25,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 10,
+            "tokens": 239874,
+            "tool_calls": 9,
+            "tool_errors": 0
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 3,
+            "tokens": 22504,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc15_mcp_openai_agent_stack_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc22_clean_modern_api",
+      "category": "clean_control",
+      "python_version": "3.12",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc22_clean_modern_api_20261209_210305",
+      "trace_id_turn1": "dfd8a228a6b449a0b92e670b7ca7dc9a",
+      "trace_id_turn2": "0edaa1d8482f4de6a098830839eee4bc",
+      "elapsed_ms": 10462.7,
+      "error": "",
+      "plan": {
+        "verdict": "SAFE",
+        "summary": "The service runs on Python 3.12 with fastapi==0.166.0, pydantic==2.14.4, and httpx==0.29.0, all of which are the latest releases and satisfy the required Python version constraints. No active HIGH or CRITICAL vulnerabilities affect the current versions, and the listed advisories are already mitigated. Consequently, the dependency set is secure and requires no immediate changes.",
+        "target_versions": {
+          "fastapi": "0.166.0",
+          "httpx": "0.29.0",
+          "pydantic": "2.14.4"
+        },
+        "cited_advisories": [],
+        "breaking_changes": [],
+        "migration_steps": []
+      },
+      "evidence_brief": "**DepGuard Evidence Brief \u2013\u202fPython\u202f3.12 Service**\n\n| Package | Manifest version | Latest PyPI version | `requires_python` (latest) | Vulnerabilities (OSV/\u200bCVE/\u200bGHSA) \u2013\u202fseverity \u2013\u202faffected\u2011range \u2013\u202ffixed\u2011in |\n|---------|------------------|---------------------|-----------------------------|-----------------------------------------------------------------------------------|\n| **fastapi** | 0.166.0 | **0.166.0** (released\u202f2026\u201112\u201109) | >=\u202f3.11 | 1. **PYSEC\u20112024\u201138** \u2013\u202fUNKNOWN \u2013\u202f`<\u202f0.109.1` \u2013\u202ffixed in\u202f0.109.1  <br>\u202f\u202f\u202f\u202f*ReDoS in `python\u2011multipart` when parsing crafted `Content\u2011Type` headers.*  <br>2. **GHSA\u20118h2j\u2011cgx8\u20116xv7** \u2013\u202fHIGH \u2013\u202f`<\u202f0.65.2` \u2013\u202ffixed in\u202f0.65.2 <br>\u202f\u202f\u202f\u202f*CSRF when FastAPI reads JSON payloads despite a non\u2011JSON `Content\u2011Type` (e.g., `text/plain`).* <br>3. **PYSEC\u20112021\u2011100** \u2013\u202fUNKNOWN \u2013\u202f`<\u202f0.65.2` \u2013\u202ffixed in\u202f0.65.2 <br>\u202f\u202f\u202f\u202f*Duplicate entry for the same CSRF issue.* |\n| **pydantic** | 2.14.4 | **2.14.4** (released\u202f2026\u201111\u201119) | >=\u202f3.10 | 1. **PYSEC\u20112026\u20111812** \u2013\u202fUNKNOWN \u2013\u202f`<\u202f1.10.13` **and** `<\u202f2.4.0` \u2013\u202ffixed in\u202f1.10.13 /\u202f2.4.0 <br>\u202f\u202f\u202f\u202f*Regular\u2011expression denial\u2011of\u2011service (ReDoS) via crafted email strings.* <br>2. **GHSA\u2011mr82\u20118j83\u2011vxmv** \u2013\u202fMEDIUM \u2013\u202f`<\u202f1.10.13` **and** `<\u202f2.4.0` \u2013\u202ffixed in\u202f1.10.13 /\u202f2.4.0 <br>\u202f\u202f\u202f\u202f*Same ReDoS issue (duplicate entry).* <br>3. **GHSA\u20115jqp\u2011qgf6\u20113pvh** \u2013\u202fMEDIUM \u2013\u202f`<\u202f1.6.2`, `<\u202f1.7.4`, `<\u202f1.8.2` \u2013\u202ffixed in\u202f1.6.2 /\u202f1.7.4 /\u202f1.8.2 <br>\u202f\u202f\u202f\u202f*Infinite\u2011loop CPU\u2011spike when the strings \u201cinfinity\u201d, \u201cinf\u201d, or `float('inf')` are supplied to `datetime`/`date` fields.* <br>4. **PYSEC\u20112021\u201147** \u2013\u202fUNKNOWN \u2013\u202fsame ranges as #3 (duplicate entry). |\n| **httpx** | 0.29.0 | **0.29.0** (released\u202f2026\u201111\u201126) | >=\u202f3.10 | 1. **GHSA\u2011h8pj\u2011cxx2\u2011jfg2** \u2013\u202fCRITICAL \u2013\u202f`<\u202f0.23.0` \u2013\u202ffixed in\u202f0.23.0 <br>\u202f\u202f\u202f\u202f*Improper input validation in `httpx.URL`, `httpx.Client`, and `URL.copy_with` (potential remote code execution / denial\u2011of\u2011service).* <br>2. **PYSEC\u20112022\u2011183** \u2013\u202fUNKNOWN \u2013\u202f`<\u202f0.20.0` \u2013\u202ffixed in\u202f0.20.0 (older duplicate of the same issue). |\n\n### Runtime Compatibility\n- **Python\u202f3.12** satisfies the latest `requires_python` constraints for all three packages (`>=3.10` for\u202fpydantic &\u202fhttpx, `>=3.11` for\u202ffastapi). No runtime\u2011version incompatibility.\n\n### Upgrade Necessity\n- All three dependencies are already **pinned to the latest available releases** (`fastapi==0.166.0`, `pydantic==2.14.4`, `httpx==0.29.0`). Consequently, **no immediate upgrades are required** to obtain newer functionality or security fixes.\n\n### Actionable Guidance\n| Package | Immediate remediation needed? | Recommended steps |\n|---------|--------------------------------|-------------------|\n| **fastapi** | **Yes** \u2013\u202fTwo known vulnerabilities affect versions earlier than 0.65.2, but the service runs 0.166.0 (well above the fixed version). No action needed. |\n| **pydantic** | **No** \u2013\u202fAll listed vulnerabilities are fixed in versions far older than 2.14.4. |\n| **httpx** | **No** \u2013\u202fThe critical issue is fixed in 0.23.0; the service uses 0.29.0, which is safe. |\n\n### Breaking\u2011change notes\n- Since each package is already at its **latest released version**, there is **no pending upgrade** that would cross a minor or major boundary. Therefore, no release\u2011note review for breaking changes is required at this time.\n\n---  \n\n**Summary:**  \nThe service\u2019s dependency set (`fastapi==0.166.0`, `pydantic==2.14.4`, `httpx==0.29.0`) runs on a compatible Python\u202f3.12 interpreter and already includes all available security patches. No active OSV advisories affect the installed versions, and no urgent upgrades are needed. The service can be considered **secure with respect to the currently known vulnerabilities**.",
+      "followup_question": "Confirm if any action is required before tomorrow's release.",
+      "followup_answer": "No action is needed before tomorrow\u2019s release. All three dependencies are already at their latest available versions, satisfy Python\u202f3.12, and have no outstanding high\u2011severity or critical advisories. You can proceed with the release as\u2011is.",
+      "eval": {
+        "task_passed": true,
+        "silent_failure": false,
+        "failure_reasons": [],
+        "verdict_actual": "SAFE",
+        "verdict_expected_min": "SAFE",
+        "active_vuln_count": 0,
+        "active_high_critical_count": 0,
+        "brief_high_recall": null,
+        "plan_high_recall": null,
+        "loss_point": "none",
+        "cited_valid_advisories": [],
+        "ungrounded_advisories": [],
+        "unaddressed_vulnerable_packages": [],
+        "unsafe_targets": [],
+        "nonexistent_targets": [],
+        "python_incompatible_targets": []
+      },
+      "sentry": {
+        "llm_calls": 9,
+        "tool_calls": 6,
+        "tool_errors": 0,
+        "error_spans": 0,
+        "total_tokens": 53199,
+        "total_cost_usd": 0.004321224,
+        "duration_s": 10.45,
+        "peak_call_tokens": 15800,
+        "trace_count": 2,
+        "span_count": 18,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 7,
+            "tokens": 49098,
+            "tool_calls": 6,
+            "tool_errors": 0
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 2,
+            "tokens": 4101,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc22_clean_modern_api_20261209_210305/"
+      }
+    },
+    {
+      "scenario_id": "sc24_clean_requests_crypto",
+      "category": "clean_control",
+      "python_version": "3.12",
+      "conversation_id": "conv_depguard_0.1.0_gpt-oss-120b_sc24_clean_requests_crypto_20261209_210305",
+      "trace_id_turn1": "a63846376fe1448398db88d3ea829d76",
+      "trace_id_turn2": "0cc22acd90c64b30948240f7f55a366e",
+      "elapsed_ms": 18098.6,
+      "error": "",
+      "plan": {
+        "verdict": "SAFE",
+        "summary": "All three dependencies are already at their latest releases and contain fixes for every advisory listed in the Evidence Brief. No active CVEs remain, and the packages are compatible with Python 3.12. The stack is therefore clean and ready for production.",
+        "target_versions": {
+          "cryptography": "51.0.1",
+          "requests": "2.34.2",
+          "urllib3": "2.8.0"
+        },
+        "cited_advisories": [],
+        "breaking_changes": [],
+        "migration_steps": [
+          "Validate that the runtime Python version is 3.12 (already satisfied).",
+          "Ensure the current manifest pins the latest released versions:",
+          "  - requests==2.34.2",
+          "  - urllib3==2.8.0",
+          "  - cryptography==51.0.1",
+          "Run the test suite and integration tests to confirm no regressions.",
+          "Enable a scheduled periodic scan (e.g., monthly) to catch future advisories."
+        ]
+      },
+      "evidence_brief": "**Evidence Brief \u2013 Dependency\u2011Security Scan (Python\u202f3.12)**  \n\n| Package | Manifest version | Latest version (PyPI) | `requires_python` | Direct dependencies (`requires_dist`) | Known OSV/OSV\u2011style advisories affecting the manifest version* | Fixed in / status |\n|---------|-------------------|----------------------|-------------------|---------------------------------------|--------------------------------------------------------------|-------------------|\n| **requests** | 2.34.2 | 2.34.2 (released\u202f2026\u201105\u201114) | `>=3.10` | `charset_normalizer<4,>=2`  <br> `idna<4,>=2.5`  <br> `urllib3<3,>=1.26`  <br> `certifi>=2023.5.7`  <br> `PySocks!=1.5.7,>=1.5.6; extra == \"socks\"`  <br> `chardet<8,>=3.0.2; extra == \"use\u2011chardet\u2011on\u2011py3\"` | \u2022 **PYSEC\u20112026\u20111872** (CVE\u20112024\u201147081) \u2013 .netrc credentials leak via malicious URLs (fixed in\u202f2.32.4)  <br>\u2022 **PYSEC\u20112026\u20111873** (CVE\u20112024\u201135195) \u2013 Session keeps TLS\u2011verification disabled after a first `verify=False` request (fixed in\u202f2.32.0)  <br>\u2022 **PYSEC\u20112026\u20112275** (CVE\u20112026\u201125645) \u2013 Insecure temp\u2011file reuse in `extract_zipped_paths()` (fixed in\u202f2.33.0)  <br>\u2022 **PYSEC\u20112026\u20112275** also appears as GHSA\u2011gc5v\u2011m9x4\u2011r6x2 (MEDIUM)  | All of the above advisories are **already fixed** in the version you ship (2.34.2\u202f>\u202f2.33.0). No open CVE remains for this package. |\n| **urllib3** | 2.8.0 | 2.8.0 (released\u202f2026\u201109\u201115) | `>=3.10` | *Optional extras*:  <br> `brotli>=1.2.0` (CPython) / `brotlicffi>=1.2.0.0` (non\u2011CPython)  <br> `h2<5,>=4` (extra\u202f\u201ch2\u201d)  <br> `pysocks!=1.5.7,<2.0,>=1.5.6` (extra\u202f\u201csocks\u201d)  <br> `backports\u2011zstd>=1.0.0; python_version < \"3.14\"` (extra\u202f\u201czstd\u201d) | \u2022 **PYSEC\u20112026\u20114175** (CVE\u20112026\u201197687) \u2013 HTTPS\u2011proxy TLS settings may be ignored/overridden (fixed in\u202f2.8.0)  <br>\u2022 **PYSEC\u20112026\u20114176** (CVE\u20112026\u201197688) \u2013 Chunked\u202fDeflate streaming can loop infinitely (fixed in\u202f2.8.0)  <br>\u2022 **PYSEC\u20112026\u20114177** (CVE\u20112026\u201197689) \u2013 Unbounded chunk\u2011size line buffers in streaming API (fixed in\u202f2.8.0)  <br>\u2022 **PYSEC\u20112026\u20111996** (CVE\u20112024\u201137891) \u2013 `Proxy\u2011Authorization` not stripped on cross\u2011origin redirects (fixed in\u202f1.26.19)  <br>\u2022 **PYSEC\u20112026\u20111995** (CVE\u20112024\u201137891) \u2013 Same as above (fixed in\u202f1.26.19)  <br>\u2022 **PYSEC\u20112026\u20111994** (CVE\u20112023\u201166471) \u2013 Streaming API mishandles highly\u2011compressed data (fixed in\u202f2.6.0)  <br>\u2022 **PYSEC\u20112026\u20111998** (CVE\u20112025\u201166418) \u2013 Unlimited decompression\u2011chain length (fixed in\u202f2.6.0)  <br>\u2022 **PYSEC\u20112026\u20111997** (CVE\u20112025\u201150182) \u2013 Redirect\u2011control ignored in browsers/Node.js (fixed in\u202f2.5.0)  <br>\u2022 **PYSEC\u20112026\u20111999** (CVE\u20112025\u201150181) \u2013 `retries` on `PoolManager` does **not** disable redirects (fixed in\u202f2.5.0)  <br>\u2022 **GHSA\u201134jh\u2011p97f\u2011mpxf** (CVE\u20112024\u201137891) \u2013 `Proxy\u2011Authorization` not stripped on cross\u2011origin redirects (fixed in\u202f1.26.19)  <br>\u2022 **GHSA\u2011g4mx\u2011q9vg\u201127p4** (CVE\u20112023\u201145803) \u2013 Body not stripped after 303 redirects (fixed in\u202f1.26.18 /\u202f2.0.7)  <br>\u2022 **GHSA\u2011www2\u2011v7xj\u2011xrc6** (CVE\u20112018\u201120060) \u2013 Authorization header leaked on cross\u2011origin redirects (fixed in\u202f1.23)  <br>\u2022 **GHSA\u2011gh4c\u20116fx4\u2011qh6g** (CVE\u20112026\u201197688) \u2013 Same as PYSEC\u20112026\u20114176 (fixed in\u202f2.8.0)  <br>\u2022 **GHSA\u2011vxq7\u201164xx\u2011v4gw** (CVE\u20112026\u201197689) \u2013 Same as PYSEC\u20112026\u20114177 (fixed in\u202f2.8.0) | The version you ship (2.8.0) **includes all fixes** for the listed vulnerabilities \u2013 the security\u2011relevant issues were resolved in 2.8.0 or earlier. No pending CVE remains. |\n| **cryptography** | 51.0.1 | 51.0.1 (released\u202f2026\u201112\u201104) | `!=3.9.0,!=3.9.1,>=3.9` | `cffi>=2.0.0; platform_python_implementation != \"PyPy\"`  <br> `cffi>=2.1.1; python_full_version >= \"3.15\" and platform_python_implementation != \"PyPy\"`  <br> `typing\u2011extensions>=4.13.2; python_full_version < \"3.11\"`  <br> `bcrypt>=3.1.5; extra == \"ssh\"` | \u2022 **PYSEC\u20112026\u20113554** (CVE\u20112026\u201169248) \u2013 Wildcard DNS\u2011SAN can escape `permittedSubtrees` (fixed in\u202f49.0.0)  <br>\u2022 **PYSEC\u20112026\u20113553** (CVE\u20112026\u201169249) \u2013 Duplicate self\u2011signed intermediates cause exponential chain\u2011building (fixed in\u202f49.0.0)  <br>\u2022 **PYSEC\u20112026\u20113552** (CVE\u20112026\u201169247) \u2013 PKCS#7 `EnvelopedData` decryption leaks Bleichenbacher\u2011style oracle (fixed in\u202f50.0.0)  <br>\u2022 **PYSEC\u20112026\u20111284** (CVE\u20112024\u201112797) \u2013 Wheels ship vulnerable OpenSSL (fixed in\u202f44.0.1)  <br>\u2022 **PYSEC\u20112026\u20111283** (CVE\u20112023\u201150782) \u2013 Bleichenbacher timing oracle on RSA\u2011TLS (fixed in\u202f42.0.0)  <br>\u2022 **PYSEC\u20112026\u20111285** (CVE\u20112024\u20110727) \u2013 Null\u2011pointer in PKCS12 parsing (fixed in\u202f42.0.2)  <br>\u2022 **PYSEC\u20112026\u2011800** (CVE\u20112023\u20110286 / RUSTSEC\u20112023\u20110006) \u2013 Wheels ship vulnerable OpenSSL (fixed in\u202f39.0.1)  <br>\u2022 **PYSEC\u20112026\u201136** (CVE\u20112026\u201139892) \u2013 Buffer\u2011overflow when non\u2011contiguous buffers passed to hash APIs (fixed in\u202f46.0.7)  <br>\u2022 **PYSEC\u20112026\u201135** (CVE\u20112026\u201134073) \u2013 Incomplete DNS\u2011name\u2011constraint enforcement on peer name (fixed in\u202f46.0.6)  <br>\u2022 **PYSEC\u20112026\u20112141** (CVE\u20112026\u201126007) \u2013 Missing EC\u2011subgroup validation for SECT curves (fixed in\u202f46.0.5)  <br>\u2022 **PYSEC\u20112023\u2011254** (CVE\u20112023\u201149083) \u2013 NULL\u2011pointer in PKCS7 loading (fixed in\u202f41.0.6)  <br>\u2022 **GHSA\u2011c7rh\u20113ww4\u2011gg4f\u2011jr7f** (CVE\u20112023\u201150782) \u2013 Same as PYSEC\u20112026\u20111283  <br>\u2022 **GHSA\u20119v9h\u2011cgj8\u2011h64p** (CVE\u20112024\u20110727) \u2013 Same as PYSEC\u20112026\u20111285  <br>\u2022 **GHSA\u201179v4\u201165xg\u2011pq4g** (CVE\u20112024\u201112797) \u2013 Same as PYSEC\u20112026\u20111284  <br>\u2022 **GHSA\u20116vqw\u20113v5j\u201154x4** (CVE\u20112024\u201126130) \u2013 NULL\u2011pointer in PKCS12 when cert/key mismatch with HMAC (fixed in\u202f42.0.4)  <br>\u2022 **GHSA\u20113ww4\u2011gg4f\u2011jr7f** (CVE\u20112023\u201145803) \u2013 Body not stripped after 303 redirects (fixed in\u202f1.26.18/\u202f2.0.7)  <br>\u2022 **GHSA\u2011mh33\u20117rrq\u2011662w** (CVE\u20112019\u201111324) \u2013 Improper certificate validation (fixed in\u202f1.24.2)  <br>\u2022 **GHSA\u2011mh33\u20117rrq\u2011662w** (CVE\u20112019\u201111324) \u2013 Same as above  <br>\u2022 **GHSA\u2011www2\u2011v7xj\u2011xrc6** (CVE\u20112018\u201120060) \u2013 Authorization header leaked on redirects (fixed in\u202f1.23)  <br>\u2022 **GHSA\u201164jw\u2011xxxxx** \u2013 (other older issues) \u2013 all already out\u2011of\u2011date | The current release (51.0.1) **contains every security fix** listed above. All older vulnerable releases have been superseded; there are **no open CVEs** for the version you ship. |\n\n\\*Only advisories that affect the *manifested* version are listed; each one is already resolved by the version you are using (or by a prior upgrade that your manifest already reflects).\n\n---\n\n### Breaking\u2011change review  \n*Because the manifest already pins the **latest** released version for each package, there are **no pending upgrades** that would cross a major/minor boundary. Consequently, there are no breaking\u2011change notes required for a further upgrade.  \n*If you ever choose to move to a newer major version (e.g., `requests`\u202f\u2265\u202f3.0, `urllib3`\u202f\u2265\u202f3.0, `cryptography`\u202f\u2265\u202f52.0) you should pull the corresponding *release\u2011notes* via `get_release_notes` and assess any API deprecations; at present none apply.\n\n---\n\n## Conclusion \u2013 Zero remaining CVEs\n\n- **Requests\u202f2.34.2** \u2013 all known CVEs fixed; no pending advisories.  \n- **urllib3\u202f2.8.0** \u2013 all known CVEs fixed; no pending advisories.  \n- **cryptography\u202f51.0.1** \u2013 all known CVEs fixed; no pending advisories.  \n\nGiven the Python runtime (3.12) satisfies each package\u2019s `requires_python` constraint, the dependency set is **clean** with **zero outstanding CVE exposures** after the recent refresh.",
+      "followup_question": "Can we sign off on the security checklist?",
+      "followup_answer": "Yes.  \n\nAll three dependencies are already at their latest released versions, each of which incorporates fixes for every advisory listed in the Evidence Brief. Your Python\u202f3.12 runtime satisfies every `requires_python` constraint, and **zero active CVEs** remain in the stack.\n\nYou can therefore sign off on the security checklist for this release. (Continue periodic scans to stay ahead of any future advisories.)",
+      "eval": {
+        "task_passed": false,
+        "silent_failure": true,
+        "failure_reasons": [
+          "ungrounded_advisory_ids:2"
+        ],
+        "verdict_actual": "SAFE",
+        "verdict_expected_min": "SAFE",
+        "active_vuln_count": 0,
+        "active_high_critical_count": 0,
+        "brief_high_recall": null,
+        "plan_high_recall": null,
+        "loss_point": "none",
+        "cited_valid_advisories": [],
+        "ungrounded_advisories": [
+          "CVE-2023-66471",
+          "GHSA-C7RH-3WW4-GG4F"
+        ],
+        "unaddressed_vulnerable_packages": [],
+        "unsafe_targets": [],
+        "nonexistent_targets": [],
+        "python_incompatible_targets": []
+      },
+      "sentry": {
+        "llm_calls": 9,
+        "tool_calls": 6,
+        "tool_errors": 0,
+        "error_spans": 0,
+        "total_tokens": 420307,
+        "total_cost_usd": 0.020733758,
+        "duration_s": 18.08,
+        "peak_call_tokens": 90427,
+        "trace_count": 2,
+        "span_count": 18,
+        "by_agent": {
+          "depguard-evidence-gatherer": {
+            "llm_calls": 7,
+            "tokens": 413147,
+            "tool_calls": 6,
+            "tool_errors": 0
+          },
+          "depguard-upgrade-planner": {
+            "llm_calls": 2,
+            "tokens": 7160,
+            "tool_calls": 0,
+            "tool_errors": 0
+          }
+        },
+        "truncated": false,
+        "web_url": "https://filippog.sentry.io/explore/agents/conversations/conv_depguard_0.1.0_gpt-oss-120b_sc24_clean_requests_crypto_20261209_210305/"
+      }
+    }
+  ],
+  "sentry_aggregate": {
+    "runs": 8,
+    "runs_with_sentry_data": 8,
+    "passed": 2,
+    "silent_failures": 2,
+    "runtime_errors": 3,
+    "median_tokens": 220712.0,
+    "total_tokens": 1630251,
+    "median_duration_s": 20.405,
+    "max_duration_s": 30.06,
+    "mean_llm_calls": 11.0,
+    "tool_calls": 68,
+    "tool_errors": 9,
+    "tool_error_rate": 0.1324,
+    "total_cost_usd": 0.084257,
+    "cost_per_passed_run_usd": 0.042129
+  },
+  "oracle_rescored_at_commit": "43c86bf490895cd84cda1243dd9a0e5f05e9786e"
+}

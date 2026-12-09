@@ -175,6 +175,12 @@ async def run_benchmark(
                         followup_answer = body2.get("answer", "")
                 except Exception as exc:
                     error_msg = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        try:
+                            body = exc.response.json()
+                            error_msg = f"{body.get('error_type', 'HTTP')}: {body.get('message', '')}"
+                        except ValueError:
+                            pass
                     evidence_brief = ""
 
                 elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -274,6 +280,48 @@ async def run_benchmark(
     return out_path
 
 
+def rescore_report(path: Path, db_path: Path) -> dict[str, Any]:
+    """Re-run the deterministic oracle on stored outputs (no model calls). Used when the oracle improves."""
+    from depguard.sentry_metrics import aggregate
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    oracle = DeterministicOracle(db_path=db_path)
+    by_id = {s.id: s for s in SCENARIOS}
+    for row in report["results"]:
+        sc = by_id[row["scenario_id"]]
+        if row.get("error"):
+            row["eval"]["failure_reasons"] = [f"runtime_error:{row['error'][:160]}"]
+            continue
+        plan = row.get("plan") or {}
+        row["eval"] = asdict(
+            oracle.evaluate(
+                manifest_text=sc.manifest,
+                python_version=sc.python_version,
+                verdict=plan.get("verdict", ""),
+                target_versions=plan.get("target_versions") or {},
+                cited_advisories=plan.get("cited_advisories") or [],
+                plan_text=json.dumps(plan, ensure_ascii=False) if plan else "",
+                evidence_brief=row.get("evidence_brief") or "",
+            )
+        )
+    rows = report["results"]
+    report["passed"] = sum(1 for r in rows if r["eval"]["task_passed"])
+    report["silent_failures"] = sum(1 for r in rows if r["eval"]["silent_failure"])
+    report["pass_rate"] = round(report["passed"] / max(1, len(rows)), 4)
+    report["silent_failure_rate"] = round(report["silent_failures"] / max(1, len(rows)), 4)
+    report["loss_points"] = {}
+    for r in rows:
+        lp = r["eval"].get("loss_point")
+        if lp:
+            report["loss_points"][lp] = report["loss_points"].get(lp, 0) + 1
+    report["oracle_rescored_at_commit"] = _git_state()["git_commit"]
+    if any(r.get("sentry") for r in rows):
+        report["sentry_aggregate"] = aggregate(rows)
+    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"[rescore] {path.name}: pass={report['passed']}/{len(rows)} silent={report['silent_failures']} loss_points={report['loss_points']}")
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run DepGuard multi-turn benchmark")
     parser.add_argument("--model", default="gpt-oss:20b", help="Ollama Cloud model slug")
@@ -283,10 +331,16 @@ def main() -> None:
     parser.add_argument("--ids", nargs="*", help="Optional explicit scenario IDs to run")
     parser.add_argument("--pilot", action="store_true", help=f"Run the {len(PILOT_IDS)}-scenario pilot subset")
     parser.add_argument("--allow-unfrozen", action="store_true", help="Run even if the snapshot hash does not match")
+    parser.add_argument("--rescore", nargs="+", type=Path, metavar="REPORT", help="Re-score stored reports with the current oracle and exit")
     parser.add_argument("--no-followup", action="store_true", help="Skip Turn 2 follow-up")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--out-dir", type=Path, default=Path("benchmarks"))
     args = parser.parse_args()
+
+    if args.rescore:
+        for path in args.rescore:
+            rescore_report(path, args.db)
+        return
 
     ok, msg = verify_snapshot(args.db)
     print(f"[snapshot] {msg}")

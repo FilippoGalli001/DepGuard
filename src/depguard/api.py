@@ -7,7 +7,8 @@ import uuid
 from typing import Any
 
 import sentry_sdk
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from depguard.agents import UpgradePlan, run_depguard_followup, run_depguard_turn1
@@ -20,6 +21,14 @@ app = FastAPI(
     version="0.1.0",
     description="Multi-agent Python dependency upgrade planner instrumented with Sentry Agent Tracing",
 )
+
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    """Expose the failure type to API clients; Starlette re-raises afterwards, so Sentry still captures it."""
+    return JSONResponse(status_code=500, content={"error_type": type(exc).__name__, "message": str(exc)[:500]})
+
 
 # In-memory multi-turn conversation history store keyed by conversation_id
 _CONVERSATION_HISTORIES: dict[str, dict[str, Any]] = {}
