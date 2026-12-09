@@ -1,0 +1,12 @@
+{
+  "built_at": "2026-12-09T20:32:17.835919+00:00",
+  "packages": 30,
+  "releases": 777,
+  "vulnerabilities": 1023,
+  "releases_with_notes": 263,
+  "github_rate_limited": false,
+  "package_versions": 5622,
+  "package_versions_added_at": "2026-12-09T20:53:52.504156+00:00",
+  "sha256": "a0b2708ce50d957c48d1582b0bea5310c4de02c8c81852f239912e32f1f18330",
+  "frozen_at": "2026-12-09T20:53:53.516306+00:00"
+}

@@ -16,8 +16,7 @@ venv/
 .env.local
 .env.*.local
 
-# Generated data & local DB snapshots
-data/*.db
+# Generated data (data/depguard.db is the frozen ground truth and IS committed)
 data/*.db-journal
 data/*.db-wal
 data/raw/

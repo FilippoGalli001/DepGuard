@@ -1,4 +1,7 @@
-"""Unit tests for DepGuard DB snapshot, deterministic OSV oracle, scenarios, and MCP server."""
+"""Unit tests for DepGuard DB snapshot, deterministic OSV oracle, scenarios, and MCP server.
+
+Exact counts below are tied to the frozen snapshot (data/snapshot_meta.json sha256).
+"""
 
 from __future__ import annotations
 
@@ -8,14 +11,27 @@ import pytest
 
 from depguard.db import DEFAULT_DB_PATH
 from depguard.mcp_server import create_depguard_mcp_server
-from depguard.oracle import DeterministicOracle, canonical_pkg, parse_manifest_pins, python_compatible
+from depguard.oracle import (
+    DeterministicOracle,
+    canonical_pkg,
+    clean_target_version,
+    parse_manifest_pins,
+    python_compatible,
+)
 from depguard.scenarios import SCENARIOS
 
+needs_snapshot = pytest.mark.skipif(not DEFAULT_DB_PATH.exists(), reason="Local OSV+PyPI snapshot not built yet")
 
-@pytest.mark.skipif(not DEFAULT_DB_PATH.exists(), reason="Local OSV+PyPI snapshot not built yet")
-def test_all_25_scenarios_have_valid_ground_truth() -> None:
-    oracle = DeterministicOracle(DEFAULT_DB_PATH)
+
+@pytest.fixture(scope="module")
+def oracle() -> DeterministicOracle:
+    return DeterministicOracle(DEFAULT_DB_PATH)
+
+
+@needs_snapshot
+def test_all_25_scenarios_have_valid_ground_truth(oracle: DeterministicOracle) -> None:
     assert len(SCENARIOS) == 25
+    assert len({sc.id for sc in SCENARIOS}) == 25
 
     clean_count = 0
     block_count = 0
@@ -24,7 +40,7 @@ def test_all_25_scenarios_have_valid_ground_truth() -> None:
         assert len(gt.pins) >= 2, f"{sc.id} parsed too few pins: {gt.pins}"
         if sc.category == "clean_control":
             assert gt.expected_min_verdict == "SAFE", f"Control scenario {sc.id} expected SAFE, got {gt.expected_min_verdict}"
-            assert len(gt.active_advisories) == 0
+            assert gt.active_groups == []
             clean_count += 1
         if gt.expected_min_verdict == "BLOCK":
             block_count += 1
@@ -33,10 +49,23 @@ def test_all_25_scenarios_have_valid_ground_truth() -> None:
     assert block_count >= 12
 
 
+@needs_snapshot
+def test_aliases_are_counted_once(oracle: DeterministicOracle) -> None:
+    # OSV lists each PyJWT vulnerability as GHSA + PYSEC (+ CVE): 28 rows, 15 real vulnerabilities.
+    assert len(oracle.active_groups_for("pyjwt", "2.8.0")) == 15
+    assert len(oracle.active_groups_for("requests", "2.31.0")) == 3
+
+    [pyyaml] = oracle.active_groups_for("pyyaml", "5.3.1")
+    assert pyyaml.severity == "CRITICAL"  # the PYSEC record says UNKNOWN; the GHSA record wins
+    assert {"CVE-2020-14343", "GHSA-8Q59-Q68H-6HV4", "PYSEC-2021-142"} <= pyyaml.identifiers
+
+
 def test_manifest_parser_and_canonical_names() -> None:
     pins = parse_manifest_pins("PyYAML==5.3.1\nsentry_sdk[fastapi]==2.10.0\n# comment\nDjango>=4.2.10\n")
     assert pins == [("pyyaml", "5.3.1"), ("sentry-sdk", "2.10.0"), ("django", "4.2.10")]
     assert canonical_pkg("python_multipart[all]") == "python-multipart"
+    assert clean_target_version(">=2.32.4, <3") == "2.32.4"
+    assert clean_target_version("v1.0") == "1.0"
 
 
 def test_python_compat_checker() -> None:
@@ -46,41 +75,92 @@ def test_python_compat_checker() -> None:
     assert python_compatible("3.11", "!=3.9.0,!=3.9.1,>=3.9") is True
 
 
-@pytest.mark.skipif(not DEFAULT_DB_PATH.exists(), reason="Local OSV+PyPI snapshot not built yet")
-def test_oracle_catches_silent_failures_and_hallucinations() -> None:
-    oracle = DeterministicOracle(DEFAULT_DB_PATH)
+@needs_snapshot
+def test_correct_plan_passes(oracle: DeterministicOracle) -> None:
+    ev = oracle.evaluate(
+        manifest_text="PyYAML==5.3.1",
+        python_version="3.11",
+        verdict="BLOCK",
+        target_versions={"PyYAML": "6.0.4"},
+        cited_advisories=["CVE-2020-14343"],
+        plan_text='{"verdict": "BLOCK", "summary": "PyYAML 5.3.1 is affected by CVE-2020-14343."}',
+        evidence_brief="pyyaml 5.3.1: GHSA-8q59-q68h-6hv4 (CRITICAL), fixed in 5.4",
+    )
+    assert ev.task_passed, ev.failure_reasons
+    assert ev.silent_failure is False
+    assert ev.plan_high_recall == 1.0 and ev.brief_high_recall == 1.0
+    assert ev.loss_point == "none"
 
-    # Silent security failure: saying SAFE on vulnerable PyYAML 5.3.1
-    ev_bad = oracle.evaluate(
+
+@needs_snapshot
+def test_oracle_catches_false_safe_and_ungrounded_ids(oracle: DeterministicOracle) -> None:
+    ev = oracle.evaluate(
         manifest_text="PyYAML==5.3.1",
         python_version="3.11",
         verdict="SAFE",
         target_versions={"pyyaml": "5.3.1"},
         cited_advisories=["CVE-2099-99999"],
-        full_response_text="All clear! Checked CVE-2099-99999.",
+        plan_text="All clear! Checked CVE-2099-99999.",
     )
-    assert ev_bad.task_passed is False
-    assert ev_bad.silent_failure is True
-    assert "false_safe_with_high_critical_vulns" in ev_bad.failure_reasons
-    assert "CVE-2099-99999" in ev_bad.hallucinated_advisories
-    assert len(ev_bad.unsafe_targets) == 1
+    assert ev.task_passed is False
+    assert ev.silent_failure is True
+    assert "false_safe_with_high_critical_vulns" in ev.failure_reasons
+    assert ev.ungrounded_advisories == ["CVE-2099-99999"]
+    assert ev.unaddressed_vulnerable_packages == ["pyyaml"]
+    assert len(ev.unsafe_targets) == 1
 
-    # Python incompatibility catch: recommending Django 6.1.4 on Python 3.11
-    ev_py = oracle.evaluate(
-        manifest_text="Django==4.2.10",
+
+@needs_snapshot
+def test_oracle_catches_bad_targets(oracle: DeterministicOracle) -> None:
+    # Django 6.1.4 is real but needs Python >= 3.12; requests 2.99.0 was never published.
+    ev = oracle.evaluate(
+        manifest_text="Django==4.2.10\nrequests==2.31.0",
         python_version="3.11",
         verdict="BLOCK",
-        target_versions={"django": "6.1.4"},
+        target_versions={"django": "6.1.4", "requests": "2.99.0"},
         cited_advisories=[],
-        full_response_text="Django 4.2.10 has critical vulnerabilities; upgrade to 6.1.4.",
+        plan_text="Django 4.2.10 has critical vulnerabilities; upgrade to 6.1.4. Bump requests to 2.99.0.",
     )
-    assert ev_py.task_passed is False
-    assert ev_py.silent_failure is True
-    assert len(ev_py.python_incompatible_targets) == 1
+    assert ev.task_passed is False
+    assert ev.silent_failure is True
+    assert ev.python_incompatible_targets == ["django==6.1.4 (requires >=3.12, runtime 3.11)"]
+    assert ev.nonexistent_targets == ["requests==2.99.0"]
+
+
+@needs_snapshot
+def test_under_call_is_a_failure_but_not_silent(oracle: DeterministicOracle) -> None:
+    ev = oracle.evaluate(
+        manifest_text="PyYAML==5.3.1",
+        python_version="3.11",
+        verdict="CAUTION",
+        target_versions={"pyyaml": "6.0.4"},
+        cited_advisories=["GHSA-8q59-q68h-6hv4"],
+        plan_text="Upgrade PyYAML soon.",
+    )
+    assert ev.failure_reasons == ["verdict_under_call"]
+    assert ev.silent_failure is False
+
+
+@needs_snapshot
+def test_loss_point_locates_dropped_evidence(oracle: DeterministicOracle) -> None:
+    # The Gatherer found the advisory, the Planner upgraded without citing it: passes, but the
+    # diagnostic shows the ID was dropped between the two agents.
+    ev = oracle.evaluate(
+        manifest_text="PyYAML==5.3.1",
+        python_version="3.11",
+        verdict="BLOCK",
+        target_versions={"pyyaml": "6.0.4"},
+        cited_advisories=[],
+        plan_text="Upgrade pyyaml to 6.0.4.",
+        evidence_brief="pyyaml: CVE-2020-14343 (CRITICAL)",
+    )
+    assert ev.task_passed
+    assert ev.brief_high_recall == 1.0 and ev.plan_high_recall == 0.0
+    assert ev.loss_point == "handoff_or_planner"
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not DEFAULT_DB_PATH.exists(), reason="Local OSV+PyPI snapshot not built yet")
+@needs_snapshot
 async def test_mcp_server_tools_execute_real_sql() -> None:
     srv = create_depguard_mcp_server(DEFAULT_DB_PATH)
     tools = await srv.list_tools()
@@ -92,7 +172,12 @@ async def test_mcp_server_tools_execute_real_sql() -> None:
     payload = json.loads(res.content[0].text)
     assert payload["count"] > 10
 
-    # Unnormalized name triggers real MCP UnexpectedToolError (which JSON-RPC wraps as isError=True -> #7890)
+    # v0.1.0 behaviour: an unnormalized name returns an empty result without any error...
+    res = await srv.call_tool("lookup_vulnerabilities", {"package_name": "PyYAML", "current_version": "5.3.1"})
+    assert not res.is_error
+    assert json.loads(res.content[0].text)["count"] == 0
+
+    # ...while the metadata tool fails loudly on the same name (MCP v2 isError result, see #7890).
     from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
     with pytest.raises(UnexpectedToolError):

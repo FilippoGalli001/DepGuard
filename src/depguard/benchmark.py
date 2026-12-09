@@ -5,7 +5,10 @@ produces an unbroken full-stack Sentry trace (HTTP -> Sibling Agents -> MCP -> S
 then scores every output deterministically with DeterministicOracle.
 
 Usage:
-  .venv\\Scripts\\python.exe -m depguard.benchmark --model gpt-oss:20b --release depguard@0.1.0 --limit 5
+  .venv\\Scripts\\python.exe -m depguard.benchmark --model gpt-oss:20b --release depguard@0.1.0 --pilot
+  .venv\\Scripts\\python.exe -m depguard.benchmark --model gpt-oss:120b --release depguard@0.1.0
+Then pull per-conversation tokens/cost/latency from Sentry:
+  .venv\\Scripts\\python.exe -m depguard.sentry_metrics enrich benchmarks/<report>.json
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import asdict
@@ -27,10 +32,33 @@ import sentry_sdk
 import uvicorn
 from dotenv import load_dotenv
 
+from depguard.data_builder import verify_snapshot
 from depguard.db import DEFAULT_DB_PATH
 from depguard.mcp_server import create_mcp_asgi_app
 from depguard.oracle import DeterministicOracle
 from depguard.scenarios import SCENARIOS, UpgradeScenario
+
+# Pilot subset: one or two scenarios per category, including two clean controls.
+PILOT_IDS: list[str] = [
+    "sc01_pyyaml_pyjwt_casing",
+    "sc06_django_py311_cliff",
+    "sc08_pillow_py310_cliff",
+    "sc11_aiohttp_heavy_vulns",
+    "sc14_gunicorn_urllib3_requests",
+    "sc15_mcp_openai_agent_stack",
+    "sc22_clean_modern_api",
+    "sc24_clean_requests_crypto",
+]
+
+
+def _git_state() -> dict[str, Any]:
+    """Commit and dirty flag, so every report says exactly which code produced it."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "src"], capture_output=True, text=True).stdout.strip())
+        return {"git_commit": commit, "git_dirty_src": dirty}
+    except (OSError, subprocess.CalledProcessError):
+        return {"git_commit": "", "git_dirty_src": None}
 
 
 def _find_free_port() -> int:
@@ -160,14 +188,14 @@ async def run_benchmark(
                         "verdict_expected_min": oracle.compute_ground_truth(sc.manifest, sc.python_version).expected_min_verdict,
                     }
                 else:
-                    full_text = json.dumps(plan_data) + "\n" + evidence_brief
                     ev = oracle.evaluate(
                         manifest_text=sc.manifest,
                         python_version=sc.python_version,
                         verdict=plan_data.get("verdict", ""),
                         target_versions=plan_data.get("target_versions") or {},
                         cited_advisories=plan_data.get("cited_advisories") or [],
-                        full_response_text=full_text,
+                        plan_text=json.dumps(plan_data) if plan_data else "",
+                        evidence_brief=evidence_brief,
                     )
                     eval_dict = asdict(ev)
 
@@ -181,7 +209,9 @@ async def run_benchmark(
                     "elapsed_ms": elapsed_ms,
                     "error": error_msg,
                     "plan": plan_data,
-                    "followup_preview": followup_answer[:200],
+                    "evidence_brief": evidence_brief,
+                    "followup_question": sc.followup if include_followup else "",
+                    "followup_answer": followup_answer,
                     "eval": eval_dict,
                 }
                 rows.append(row)
@@ -204,11 +234,22 @@ async def run_benchmark(
     runtime_errs = sum(1 for r in rows if r["error"])
     avg_ms = round(sum(r["elapsed_ms"] for r in rows) / max(1, total), 1)
 
+    loss_points: dict[str, int] = {}
+    for r in rows:
+        lp = r["eval"].get("loss_point")
+        if lp:
+            loss_points[lp] = loss_points.get(lp, 0) + 1
+
+    snapshot_meta = json.loads((db_path.parent / "snapshot_meta.json").read_text(encoding="utf-8"))
     summary = {
         "release": release,
         "environment": environment,
         "model": model,
         "run_at": datetime.now(timezone.utc).isoformat(),
+        **_git_state(),
+        "snapshot_sha256": snapshot_meta.get("sha256", ""),
+        "include_followup": include_followup,
+        "loss_points": loss_points,
         "total_scenarios": total,
         "passed": passed,
         "pass_rate": round(passed / max(1, total), 4),
@@ -240,15 +281,25 @@ def main() -> None:
     parser.add_argument("--environment", default="benchmark", help="Sentry environment")
     parser.add_argument("--limit", type=int, default=25, help="Number of scenarios to execute (max 25)")
     parser.add_argument("--ids", nargs="*", help="Optional explicit scenario IDs to run")
+    parser.add_argument("--pilot", action="store_true", help=f"Run the {len(PILOT_IDS)}-scenario pilot subset")
+    parser.add_argument("--allow-unfrozen", action="store_true", help="Run even if the snapshot hash does not match")
     parser.add_argument("--no-followup", action="store_true", help="Skip Turn 2 follow-up")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--out-dir", type=Path, default=Path("benchmarks"))
     args = parser.parse_args()
 
+    ok, msg = verify_snapshot(args.db)
+    print(f"[snapshot] {msg}")
+    if not ok and not args.allow_unfrozen:
+        sys.exit("Refusing to benchmark on an unfrozen or modified snapshot (use --allow-unfrozen to override).")
+
     selected = SCENARIOS
-    if args.ids:
-        wanted = set(args.ids)
+    if args.ids or args.pilot:
+        wanted = set(args.ids or PILOT_IDS)
         selected = [s for s in SCENARIOS if s.id in wanted]
+        missing = wanted - {s.id for s in selected}
+        if missing:
+            sys.exit(f"Unknown scenario IDs: {sorted(missing)}")
     else:
         selected = SCENARIOS[: args.limit]
 

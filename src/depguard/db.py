@@ -36,6 +36,18 @@ releases_table = sa.Table(
     sa.Column("release_notes", sa.Text, nullable=False, default=""),
 )
 
+# Every version ever published on PyPI (no notes). The agent's tools never read this table:
+# only the oracle does, to tell real target versions from invented ones.
+package_versions_table = sa.Table(
+    "package_versions",
+    metadata,
+    sa.Column("package_name", sa.String(128), sa.ForeignKey("packages.name"), primary_key=True),
+    sa.Column("version", sa.String(64), primary_key=True),
+    sa.Column("requires_python", sa.String(128), nullable=False, default=""),
+    sa.Column("yanked", sa.Boolean, nullable=False, default=False),
+    sa.Column("upload_time", sa.String(64), nullable=False, default=""),
+)
+
 vulnerabilities_table = sa.Table(
     "vulnerabilities",
     metadata,

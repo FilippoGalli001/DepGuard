@@ -1,13 +1,22 @@
 """Build a reproducible local SQLite snapshot of real PyPI + OSV.dev + GitHub Release data.
 
+The snapshot is frozen once built: every benchmark release must run against the same data,
+otherwise before/after comparisons mix agent changes with upstream OSV changes.
+
 Usage:
-  .venv\\Scripts\\python.exe -m depguard.data_builder
+  .venv\\Scripts\\python.exe -m depguard.data_builder build --force   # rebuild from scratch (changes ground truth!)
+  .venv\\Scripts\\python.exe -m depguard.data_builder augment-versions  # add the full PyPI version list
+  .venv\\Scripts\\python.exe -m depguard.data_builder freeze            # record the snapshot sha256
+  .venv\\Scripts\\python.exe -m depguard.data_builder verify            # check the snapshot matches its sha256
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +30,7 @@ from depguard.db import (
     DEFAULT_DB_PATH,
     create_db_engine,
     init_db,
+    package_versions_table,
     packages_table,
     releases_table,
     vulnerabilities_table,
@@ -177,6 +187,24 @@ def sort_versions_desc(version_strings: list[str]) -> list[str]:
     return [vs for _, vs in parsed]
 
 
+def all_version_rows(canon: str, pypi_json: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per version ever published on PyPI (taken from the first file of each release)."""
+    rows: list[dict[str, Any]] = []
+    info = pypi_json.get("info") or {}
+    for ver, files in (pypi_json.get("releases") or {}).items():
+        first = files[0] if files else {}
+        rows.append(
+            {
+                "package_name": canon,
+                "version": str(ver),
+                "requires_python": str(first.get("requires_python") or info.get("requires_python") or "") if files else "",
+                "yanked": bool(first.get("yanked", False)) if files else False,
+                "upload_time": str(first.get("upload_time_iso_8601") or "") if files else "",
+            }
+        )
+    return rows
+
+
 def build_snapshot(db_path: Path = DEFAULT_DB_PATH, fetch_gh_notes: bool = True) -> dict[str, Any]:
     if db_path.exists():
         db_path.unlink()
@@ -254,6 +282,11 @@ def build_snapshot(db_path: Path = DEFAULT_DB_PATH, fetch_gh_notes: bool = True)
                 )
                 stats["packages"] += 1
 
+                version_rows = all_version_rows(canon, pj)
+                if version_rows:
+                    conn.execute(package_versions_table.insert(), version_rows)
+                stats["package_versions"] = stats.get("package_versions", 0) + len(version_rows)
+
                 for ver in selected_versions:
                     files = all_releases.get(ver) or []
                     upload_time = str(files[0].get("upload_time_iso_8601") or "") if files else ""
@@ -312,5 +345,86 @@ def build_snapshot(db_path: Path = DEFAULT_DB_PATH, fetch_gh_notes: bool = True)
     return stats
 
 
+def augment_package_versions(db_path: Path = DEFAULT_DB_PATH) -> int:
+    """Add the full PyPI version list to an existing snapshot without touching any other table."""
+    engine = create_db_engine(db_path)
+    init_db(engine)  # creates package_versions if missing
+    with engine.connect() as conn:
+        packages = [r[0] for r in conn.execute(sa.text("SELECT name FROM packages ORDER BY name"))]
+    total = 0
+    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        for canon in packages:
+            r = client.get(f"https://pypi.org/pypi/{canon}/json")
+            r.raise_for_status()
+            rows = all_version_rows(canon, r.json())
+            with engine.begin() as conn:
+                conn.execute(package_versions_table.delete().where(package_versions_table.c.package_name == canon))
+                if rows:
+                    conn.execute(package_versions_table.insert(), rows)
+            total += len(rows)
+            print(f"[versions] {canon}: {len(rows)} versions", flush=True)
+            time.sleep(0.1)
+    meta_path = db_path.parent / "snapshot_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    meta["package_versions"] = total
+    meta["package_versions_added_at"] = datetime.now(timezone.utc).isoformat()
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return total
+
+
+def snapshot_sha256(db_path: Path = DEFAULT_DB_PATH) -> str:
+    return hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+
+def freeze_snapshot(db_path: Path = DEFAULT_DB_PATH) -> str:
+    """Record the snapshot hash. Benchmarks refuse to run on a snapshot that no longer matches it."""
+    digest = snapshot_sha256(db_path)
+    meta_path = db_path.parent / "snapshot_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    meta["sha256"] = digest
+    meta["frozen_at"] = datetime.now(timezone.utc).isoformat()
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return digest
+
+
+def verify_snapshot(db_path: Path = DEFAULT_DB_PATH) -> tuple[bool, str]:
+    meta_path = db_path.parent / "snapshot_meta.json"
+    if not db_path.exists() or not meta_path.exists():
+        return False, "snapshot or snapshot_meta.json missing"
+    expected = json.loads(meta_path.read_text(encoding="utf-8")).get("sha256", "")
+    if not expected:
+        return False, "snapshot is not frozen (no sha256 in snapshot_meta.json)"
+    actual = snapshot_sha256(db_path)
+    if actual != expected:
+        return False, f"snapshot changed: sha256 {actual[:12]} != frozen {expected[:12]}"
+    return True, f"snapshot sha256 {actual[:12]} matches"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build, extend, freeze or verify the DepGuard OSV + PyPI snapshot")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_build = sub.add_parser("build", help="Rebuild the snapshot from live PyPI/OSV/GitHub data")
+    p_build.add_argument("--force", action="store_true", help="Overwrite an existing snapshot")
+    p_build.add_argument("--no-github", action="store_true", help="Skip GitHub release notes")
+    sub.add_parser("augment-versions", help="Add the full PyPI version list to the existing snapshot")
+    sub.add_parser("freeze", help="Record the snapshot sha256 in snapshot_meta.json")
+    sub.add_parser("verify", help="Check the snapshot matches its recorded sha256")
+    args = parser.parse_args()
+
+    if args.cmd == "build":
+        if DEFAULT_DB_PATH.exists() and not args.force:
+            sys.exit(f"{DEFAULT_DB_PATH} exists and is the frozen ground truth. Pass --force to rebuild it.")
+        build_snapshot(fetch_gh_notes=not args.no_github)
+        print(f"Frozen sha256: {freeze_snapshot()}")
+    elif args.cmd == "augment-versions":
+        print(f"Added {augment_package_versions()} versions")
+    elif args.cmd == "freeze":
+        print(f"Frozen sha256: {freeze_snapshot()}")
+    elif args.cmd == "verify":
+        ok, msg = verify_snapshot()
+        print(msg)
+        sys.exit(0 if ok else 1)
+
+
 if __name__ == "__main__":
-    build_snapshot()
+    main()

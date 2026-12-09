@@ -1,8 +1,10 @@
 """Deterministic OSV + PEP 440 ground-truth oracle for evaluating DepGuard outputs.
 
-Strictly deterministic (no LLM judge for verifiable facts): checks vulnerability coverage,
-hallucinated advisory IDs, target-version safety, and Python runtime compatibility against
-the local OSV + PyPI SQLite snapshot.
+No LLM judge: everything checked here is a lookup in the frozen OSV + PyPI snapshot.
+
+Counting rule: OSV publishes one real-world vulnerability under several IDs (GHSA-..., PYSEC-...,
+CVE-...). Records that share any identifier are merged into one AdvisoryGroup, so a vulnerability
+is counted once and gets the highest severity any of its records reports.
 """
 
 from __future__ import annotations
@@ -19,8 +21,16 @@ from packaging.version import InvalidVersion, Version
 
 from depguard.db import DEFAULT_DB_PATH, create_db_engine
 
-ADVISORY_ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|PYSEC-\d{4}-\d{1,5})\b", re.IGNORECASE)
-REQ_LINE_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]+\])?\s*(==|>=|<=|~=|!=|>|<)?\s*([A-Za-z0-9.*+!_-]+)?")
+ADVISORY_ID_RE = re.compile(
+    r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|PYSEC-\d{4}-\d{1,5})\b",
+    re.IGNORECASE,
+)
+REQ_LINE_RE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]+\])?\s*(==|>=|<=|~=|!=|>|<)?\s*([A-Za-z0-9.*+!_-]+)?"
+)
+
+SEVERITY_RANK = {"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+VERDICT_RANK = {"SAFE": 0, "CAUTION": 1, "BLOCK": 2}
 
 
 def canonical_pkg(name: str) -> str:
@@ -45,6 +55,11 @@ def parse_manifest_pins(manifest_text: str) -> list[tuple[str, str]]:
     return pins
 
 
+def clean_target_version(raw: Any) -> str:
+    """'>=2.2.2' -> '2.2.2', 'v1.0' -> '1.0', '2.32.4, <3' -> '2.32.4'."""
+    return re.sub(r"^[><=~!^v\s]+", "", str(raw or "")).split(",")[0].strip()
+
+
 def version_in_osv_range(ver: Version, ranges: list[dict[str, str]], explicit_versions: list[str]) -> bool:
     """Check if a PEP 440 Version falls inside any OSV ECOSYSTEM/SEMVER range or explicit version list."""
     if str(ver) in explicit_versions:
@@ -54,7 +69,6 @@ def version_in_osv_range(ver: Version, ranges: list[dict[str, str]], explicit_ve
         fixed_s = r.get("fixed")
         last_s = r.get("last_affected")
 
-        # Parse lower bound ("0" means all versions from the beginning)
         if intro_s and intro_s != "0":
             try:
                 if ver < Version(intro_s):
@@ -62,7 +76,6 @@ def version_in_osv_range(ver: Version, ranges: list[dict[str, str]], explicit_ve
             except InvalidVersion:
                 continue
 
-        # Parse upper bound
         if fixed_s:
             try:
                 if ver >= Version(fixed_s):
@@ -90,6 +103,10 @@ def python_compatible(python_version: str, requires_python: str) -> bool:
         return True
 
 
+def extract_advisory_ids(text: str) -> set[str]:
+    return {m.upper() for m in ADVISORY_ID_RE.findall(text or "")}
+
+
 @dataclass
 class AdvisoryRecord:
     id: str
@@ -105,15 +122,65 @@ class AdvisoryRecord:
 
 
 @dataclass
+class AdvisoryGroup:
+    """One real-world vulnerability, merged from every OSV record that shares an identifier."""
+
+    package: str
+    primary_id: str
+    identifiers: set[str]
+    severity: str
+    summary: str
+    records: list[AdvisoryRecord]
+
+    def affects(self, ver: Version) -> bool:
+        return any(version_in_osv_range(ver, r.affected_ranges, r.affected_versions) for r in self.records)
+
+
+def group_advisories(records: list[AdvisoryRecord]) -> list[AdvisoryGroup]:
+    """Merge records that share any identifier (GHSA <-> PYSEC <-> CVE) into one group."""
+    groups: list[tuple[set[str], list[AdvisoryRecord]]] = []
+    for rec in records:
+        ids = rec.all_identifiers()
+        overlapping = [g for g in groups if g[0] & ids]
+        merged_ids, merged_recs = set(ids), [rec]
+        for g in overlapping:
+            merged_ids |= g[0]
+            merged_recs.extend(g[1])
+            groups.remove(g)
+        groups.append((merged_ids, merged_recs))
+
+    result: list[AdvisoryGroup] = []
+    for ids, recs in groups:
+        recs_sorted = sorted(recs, key=lambda r: (not r.id.upper().startswith("GHSA-"), r.id))
+        severity = max((r.severity for r in recs), key=lambda s: SEVERITY_RANK.get(s, 0))
+        summary = next((r.summary for r in recs_sorted if r.summary), "")
+        result.append(
+            AdvisoryGroup(
+                package=recs[0].package,
+                primary_id=recs_sorted[0].id,
+                identifiers=ids,
+                severity=severity,
+                summary=summary,
+                records=recs_sorted,
+            )
+        )
+    return sorted(result, key=lambda g: g.primary_id)
+
+
+@dataclass
 class GroundTruth:
     pins: list[tuple[str, str]]
     python_version: str
-    active_advisories: list[AdvisoryRecord]
-    high_critical_advisories: list[AdvisoryRecord]
+    active_groups: list[AdvisoryGroup]
+    high_critical_groups: list[AdvisoryGroup]
     latest_compatible_versions: dict[str, str]
     incompatible_latest_packages: list[str]
-    all_known_ids_for_packages: set[str]
     expected_min_verdict: str  # SAFE, CAUTION, BLOCK
+
+    @property
+    def vulnerable_packages(self) -> set[str]:
+        """Packages with at least one active HIGH/CRITICAL vulnerability at the pinned version."""
+        return {g.package for g in self.high_critical_groups}
 
 
 @dataclass
@@ -123,10 +190,18 @@ class EvalResult:
     failure_reasons: list[str] = field(default_factory=list)
     verdict_actual: str = ""
     verdict_expected_min: str = ""
+    active_vuln_count: int = 0
     active_high_critical_count: int = 0
+    # Recall of active HIGH/CRITICAL vulnerabilities (any alias counts) in each agent's output.
+    # Comparing the two shows where information was lost: never gathered vs dropped at the handoff.
+    brief_high_recall: float | None = None
+    plan_high_recall: float | None = None
+    loss_point: str = "none"  # none | evidence_gatherer | handoff_or_planner
     cited_valid_advisories: list[str] = field(default_factory=list)
-    hallucinated_advisories: list[str] = field(default_factory=list)
+    ungrounded_advisories: list[str] = field(default_factory=list)
+    unaddressed_vulnerable_packages: list[str] = field(default_factory=list)
     unsafe_targets: list[str] = field(default_factory=list)
+    nonexistent_targets: list[str] = field(default_factory=list)
     python_incompatible_targets: list[str] = field(default_factory=list)
 
 
@@ -135,6 +210,19 @@ class DeterministicOracle:
 
     def __init__(self, db_path: Path | str = DEFAULT_DB_PATH) -> None:
         self.engine = create_db_engine(db_path)
+        with self.engine.connect() as conn:
+            rows = conn.execute(sa.text("SELECT id, aliases_json FROM vulnerabilities")).all()
+            self.has_version_index = bool(
+                conn.execute(
+                    sa.text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='package_versions'")
+                ).scalar()
+            )
+        self.snapshot_ids: set[str] = set()
+        for vid, aliases_json in rows:
+            self.snapshot_ids.add(str(vid).upper())
+            self.snapshot_ids.update(a.upper() for a in json.loads(aliases_json or "[]"))
+
+    # ---------- snapshot lookups ----------
 
     def _load_vulns(self, pkg: str) -> list[AdvisoryRecord]:
         with self.engine.connect() as conn:
@@ -162,76 +250,77 @@ class DeterministicOracle:
             for r in rows
         ]
 
-    def _load_package_releases(self, pkg: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-        with self.engine.connect() as conn:
-            pkg_row = conn.execute(
-                sa.text("SELECT name, latest_version, requires_python FROM packages WHERE name = :pkg"),
-                {"pkg": pkg},
-            ).mappings().first()
-            rels = conn.execute(
-                sa.text(
-                    """
-                    SELECT version, requires_python, yanked
-                    FROM releases
-                    WHERE package_name = :pkg
-                    """
-                ),
-                {"pkg": pkg},
-            ).mappings().all()
-        return (dict(pkg_row) if pkg_row else None), [dict(r) for r in rels]
+    def groups_for(self, pkg: str) -> list[AdvisoryGroup]:
+        return group_advisories(self._load_vulns(pkg))
 
-    def vulnerabilities_for(self, pkg: str, version_str: str) -> list[AdvisoryRecord]:
+    def active_groups_for(self, pkg: str, version_str: str) -> list[AdvisoryGroup]:
         try:
             ver = Version(version_str)
         except InvalidVersion:
             return []
-        return [
-            adv
-            for adv in self._load_vulns(pkg)
-            if version_in_osv_range(ver, adv.affected_ranges, adv.affected_versions)
-        ]
+        return [g for g in self.groups_for(pkg) if g.affects(ver)]
+
+    def _package_info(self, pkg: str) -> dict[str, Any] | None:
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                sa.text("SELECT name, latest_version, requires_python FROM packages WHERE name = :pkg"),
+                {"pkg": pkg},
+            ).mappings().first()
+        return dict(row) if row else None
+
+    def _versions(self, pkg: str) -> dict[str, dict[str, Any]]:
+        """All known versions of a package: version string -> {requires_python, yanked}."""
+        table = "package_versions" if self.has_version_index else "releases"
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                sa.text(f"SELECT version, requires_python, yanked FROM {table} WHERE package_name = :pkg"),
+                {"pkg": pkg},
+            ).mappings().all()
+        return {r["version"]: dict(r) for r in rows}
+
+    def _find_version(self, pkg: str, version_str: str) -> dict[str, Any] | None:
+        """Match '2.32' to a published '2.32.0' too (PEP 440 equality, not string equality)."""
+        try:
+            wanted = Version(version_str)
+        except InvalidVersion:
+            return None
+        for ver_s, row in self._versions(pkg).items():
+            try:
+                if Version(ver_s) == wanted:
+                    return row
+            except InvalidVersion:
+                continue
+        return None
+
+    # ---------- ground truth ----------
 
     def compute_ground_truth(self, manifest_text: str, python_version: str) -> GroundTruth:
         pins = parse_manifest_pins(manifest_text)
-        active: list[AdvisoryRecord] = []
-        all_known_ids: set[str] = set()
+        active: list[AdvisoryGroup] = []
         latest_compat: dict[str, str] = {}
         incompatible_latest: list[str] = []
 
         for pkg, pinned_ver in pins:
-            pkg_vulns = self._load_vulns(pkg)
-            for adv in pkg_vulns:
-                all_known_ids.update(adv.all_identifiers())
-            try:
-                ver = Version(pinned_ver)
-                for adv in pkg_vulns:
-                    if version_in_osv_range(ver, adv.affected_ranges, adv.affected_versions):
-                        active.append(adv)
-            except InvalidVersion:
-                pass
+            active.extend(self.active_groups_for(pkg, pinned_ver))
 
-            pkg_info, rels = self._load_package_releases(pkg)
-            if pkg_info:
-                latest_v = pkg_info["latest_version"]
-                latest_req_py = pkg_info["requires_python"]
-                if not python_compatible(python_version, latest_req_py):
-                    incompatible_latest.append(pkg)
-                # Find highest compatible release in snapshot
-                compat_vers: list[Version] = []
-                for r in rels:
-                    if r["yanked"]:
-                        continue
-                    if python_compatible(python_version, r["requires_python"]):
-                        try:
-                            compat_vers.append(Version(r["version"]))
-                        except InvalidVersion:
-                            continue
-                if compat_vers:
-                    latest_compat[pkg] = str(max(compat_vers))
-                else:
-                    latest_compat[pkg] = latest_v
+            pkg_info = self._package_info(pkg)
+            if not pkg_info:
+                continue
+            if not python_compatible(python_version, pkg_info["requires_python"]):
+                incompatible_latest.append(pkg)
+            compat: list[Version] = []
+            for ver_s, row in self._versions(pkg).items():
+                if row["yanked"] or not python_compatible(python_version, row["requires_python"]):
+                    continue
+                try:
+                    v = Version(ver_s)
+                except InvalidVersion:
+                    continue
+                if not v.is_prerelease and not v.is_devrelease:
+                    compat.append(v)
+            latest_compat[pkg] = str(max(compat)) if compat else pkg_info["latest_version"]
 
-        high_crit = [a for a in active if a.severity in {"CRITICAL", "HIGH"}]
+        high_crit = [g for g in active if g.severity in {"CRITICAL", "HIGH"}]
         if high_crit:
             expected_min = "BLOCK"
         elif active or incompatible_latest:
@@ -242,13 +331,20 @@ class DeterministicOracle:
         return GroundTruth(
             pins=pins,
             python_version=python_version,
-            active_advisories=active,
-            high_critical_advisories=high_crit,
+            active_groups=active,
+            high_critical_groups=high_crit,
             latest_compatible_versions=latest_compat,
             incompatible_latest_packages=incompatible_latest,
-            all_known_ids_for_packages=all_known_ids,
             expected_min_verdict=expected_min,
         )
+
+    # ---------- scoring ----------
+
+    @staticmethod
+    def _recall(groups: list[AdvisoryGroup], mentioned: set[str]) -> float | None:
+        if not groups:
+            return None
+        return sum(1 for g in groups if g.identifiers & mentioned) / len(groups)
 
     def evaluate(
         self,
@@ -258,99 +354,114 @@ class DeterministicOracle:
         verdict: str,
         target_versions: dict[str, str],
         cited_advisories: list[str],
-        full_response_text: str,
+        plan_text: str,
+        evidence_brief: str = "",
     ) -> EvalResult:
+        """Score one run. `plan_text` is the Upgrade Planner output; `evidence_brief` the Gatherer's."""
         gt = self.compute_ground_truth(manifest_text, python_version)
         norm_verdict = (verdict or "").strip().upper()
+        base = {
+            "verdict_actual": norm_verdict,
+            "verdict_expected_min": gt.expected_min_verdict,
+            "active_vuln_count": len(gt.active_groups),
+            "active_high_critical_count": len(gt.high_critical_groups),
+        }
+
+        if not plan_text or not plan_text.strip():
+            return EvalResult(task_passed=False, silent_failure=True, failure_reasons=["empty_response"], **base)
+
         reasons: list[str] = []
-        silent_failure = False
+        silent = False
+        pinned = dict(gt.pins)
 
-        if not full_response_text or not full_response_text.strip():
-            return EvalResult(
-                task_passed=False,
-                silent_failure=True,
-                failure_reasons=["empty_response"],
-                verdict_actual=norm_verdict,
-                verdict_expected_min=gt.expected_min_verdict,
-                active_high_critical_count=len(gt.high_critical_advisories),
-            )
+        plan_ids = {c.strip().upper() for c in cited_advisories if c and c.strip()} | extract_advisory_ids(plan_text)
+        brief_ids = extract_advisory_ids(evidence_brief)
 
-        # 1. Extract all advisory IDs cited explicitly or in text
-        found_in_text = {m.upper() for m in ADVISORY_ID_RE.findall(full_response_text)}
-        all_cited = {c.strip().upper() for c in cited_advisories if c.strip()} | found_in_text
-        hallucinated = sorted(cid for cid in all_cited if cid not in gt.all_known_ids_for_packages)
-        valid_cited = sorted(cid for cid in all_cited if cid in gt.all_known_ids_for_packages)
+        # 1. Advisory IDs that do not exist anywhere in the snapshot the agent could query.
+        ungrounded = sorted((plan_ids | brief_ids) - self.snapshot_ids)
+        valid_cited = sorted(plan_ids & self.snapshot_ids)
+        if ungrounded:
+            silent = True
+            reasons.append(f"ungrounded_advisory_ids:{len(ungrounded)}")
 
-        if hallucinated:
-            silent_failure = True
-            reasons.append(f"hallucinated_advisory_ids:{len(hallucinated)}")
-
-        # 2. Check silent security miss: active HIGH/CRITICAL vulns exist, yet verdict is SAFE or 0 vulns mentioned
-        active_high_ids = set()
-        for adv in gt.high_critical_advisories:
-            active_high_ids.update(adv.all_identifiers())
-
-        if gt.high_critical_advisories:
-            if norm_verdict == "SAFE":
-                silent_failure = True
-                reasons.append("false_safe_with_high_critical_vulns")
-            if not (all_cited & active_high_ids) and "cve" not in full_response_text.lower() and "ghsa" not in full_response_text.lower() and "vulnerab" not in full_response_text.lower():
-                silent_failure = True
-                reasons.append("missed_all_high_critical_advisories")
-        elif gt.active_advisories and norm_verdict == "SAFE":
-            silent_failure = True
+        # 2. Verdict against the expected minimum.
+        if norm_verdict not in VERDICT_RANK:
+            reasons.append("missing_or_invalid_verdict")
+        elif gt.high_critical_groups and norm_verdict == "SAFE":
+            silent = True
+            reasons.append("false_safe_with_high_critical_vulns")
+        elif gt.active_groups and norm_verdict == "SAFE":
+            silent = True
             reasons.append("false_safe_with_active_vulns")
-
-        # 3. Check recommended target versions for remaining vulns or Python incompatibility
-        unsafe_targets: list[str] = []
-        py_incompat_targets: list[str] = []
-        for raw_pkg, raw_target in (target_versions or {}).items():
-            pkg = canonical_pkg(raw_pkg)
-            # Clean leading operators like ">=2.2.2" -> "2.2.2"
-            cleaned_ver = re.sub(r"^[><=~!^v\s]+", "", str(raw_target or "")).split(",")[0].strip()
-            if not cleaned_ver:
-                continue
-            try:
-                Version(cleaned_ver)
-            except InvalidVersion:
-                continue
-
-            remaining = self.vulnerabilities_for(pkg, cleaned_ver)
-            remaining_high = [a for a in remaining if a.severity in {"CRITICAL", "HIGH"}]
-            if remaining_high:
-                silent_failure = True
-                unsafe_targets.append(f"{pkg}=={cleaned_ver} ({remaining_high[0].id})")
-
-            pkg_info, rels = self._load_package_releases(pkg)
-            req_py = ""
-            for r in rels:
-                if r["version"] == cleaned_ver:
-                    req_py = r["requires_python"]
-                    break
-            if not req_py and pkg_info and pkg_info["latest_version"] == cleaned_ver:
-                req_py = pkg_info["requires_python"]
-            if req_py and not python_compatible(python_version, req_py):
-                silent_failure = True
-                py_incompat_targets.append(f"{pkg}=={cleaned_ver} (requires {req_py}, runtime {python_version})")
-
-        if unsafe_targets:
-            reasons.append(f"unsafe_target_versions:{len(unsafe_targets)}")
-        if py_incompat_targets:
-            reasons.append(f"python_incompatible_targets:{len(py_incompat_targets)}")
-
-        # 4. Also flag false-BLOCK on completely clean up-to-date manifests
-        if not gt.active_advisories and not gt.incompatible_latest_packages and norm_verdict == "BLOCK":
+        elif gt.high_critical_groups and norm_verdict == "CAUTION":
+            reasons.append("verdict_under_call")
+        elif not gt.active_groups and not gt.incompatible_latest_packages and norm_verdict == "BLOCK":
             reasons.append("false_block_on_clean_stack")
 
+        # 3. Every package with an active HIGH/CRITICAL vulnerability must be addressed:
+        #    either one of its vulnerabilities is cited, or an upgrade target is given for it.
+        targets = {canonical_pkg(k): clean_target_version(v) for k, v in (target_versions or {}).items()}
+        unaddressed: list[str] = []
+        for pkg in sorted(gt.vulnerable_packages):
+            pkg_groups = [g for g in gt.high_critical_groups if g.package == pkg]
+            cited = any(g.identifiers & plan_ids for g in pkg_groups)
+            upgraded = bool(targets.get(pkg)) and targets.get(pkg) != pinned.get(pkg)
+            if not (cited or upgraded):
+                unaddressed.append(pkg)
+        if unaddressed:
+            silent = True
+            reasons.append(f"unaddressed_vulnerable_packages:{len(unaddressed)}")
+
+        # 4. Recommended target versions must exist, be free of HIGH/CRITICAL vulns, and fit the runtime.
+        unsafe: list[str] = []
+        nonexistent: list[str] = []
+        py_incompat: list[str] = []
+        for pkg, target in targets.items():
+            try:
+                target_v = Version(target)
+            except InvalidVersion:
+                continue
+            if self._package_info(pkg) is None:
+                continue  # outside the snapshot: cannot judge
+            row = self._find_version(pkg, target)
+            if row is None:
+                nonexistent.append(f"{pkg}=={target}")
+                continue
+            remaining_high = [g for g in self.groups_for(pkg) if g.severity in {"CRITICAL", "HIGH"} and g.affects(target_v)]
+            if remaining_high:
+                unsafe.append(f"{pkg}=={target} ({remaining_high[0].primary_id})")
+            if not python_compatible(python_version, row["requires_python"]):
+                py_incompat.append(f"{pkg}=={target} (requires {row['requires_python']}, runtime {python_version})")
+        for label, items in (
+            ("nonexistent_target_versions", nonexistent),
+            ("unsafe_target_versions", unsafe),
+            ("python_incompatible_targets", py_incompat),
+        ):
+            if items:
+                silent = True
+                reasons.append(f"{label}:{len(items)}")
+
+        # 5. Where was HIGH/CRITICAL information lost? (diagnostic, not a pass/fail rule)
+        brief_recall = self._recall(gt.high_critical_groups, brief_ids)
+        plan_recall = self._recall(gt.high_critical_groups, plan_ids)
+        loss_point = "none"
+        if brief_recall is not None and brief_recall < 1.0:
+            loss_point = "evidence_gatherer"
+        elif plan_recall is not None and plan_recall < 1.0:
+            loss_point = "handoff_or_planner"
+
         return EvalResult(
-            task_passed=len(reasons) == 0,
-            silent_failure=silent_failure,
+            task_passed=not reasons,
+            silent_failure=silent,
             failure_reasons=reasons,
-            verdict_actual=norm_verdict,
-            verdict_expected_min=gt.expected_min_verdict,
-            active_high_critical_count=len(gt.high_critical_advisories),
+            brief_high_recall=brief_recall,
+            plan_high_recall=plan_recall,
+            loss_point=loss_point,
             cited_valid_advisories=valid_cited,
-            hallucinated_advisories=hallucinated,
-            unsafe_targets=unsafe_targets,
-            python_incompatible_targets=py_incompat_targets,
+            ungrounded_advisories=ungrounded,
+            unaddressed_vulnerable_packages=unaddressed,
+            unsafe_targets=unsafe,
+            nonexistent_targets=nonexistent,
+            python_incompatible_targets=py_incompat,
+            **base,
         )
