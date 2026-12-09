@@ -1,0 +1,143 @@
+"""DepGuard v0.1.0 multi-agent workflow (Evidence Gatherer -> Upgrade Planner) on Pydantic AI.
+
+Both agents run as sibling `gen_ai.invoke_agent` spans inside one Sentry distributed trace:
+  FastAPI POST /api/plan
+    ├── invoke_agent depguard-evidence-gatherer  (calls Streamable HTTP MCPServer -> SQLite)
+    └── invoke_agent depguard-upgrade-planner    (synthesizes UpgradePlan & handles follow-ups)
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Literal
+
+from pydantic import BaseModel, Field
+from pydantic_ai import Agent
+from pydantic_ai.mcp import MCPToolset, StreamableHttpTransport
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+
+
+class UpgradePlan(BaseModel):
+    """Structured upgrade risk assessment produced by the Upgrade Planner agent."""
+
+    verdict: Literal["SAFE", "CAUTION", "BLOCK"] = Field(
+        description="SAFE if current stack has no active CVEs and upgrades cleanly; CAUTION for medium/breaking risks; BLOCK if HIGH/CRITICAL CVEs or runtime incompatibilities exist."
+    )
+    summary: str = Field(description="Concise 2-4 sentence executive summary of findings and migration risk.")
+    target_versions: dict[str, str] = Field(
+        default_factory=dict,
+        description="Recommended target version per package name (exact version string like '2.8.0').",
+    )
+    cited_advisories: list[str] = Field(
+        default_factory=list,
+        description="Exact OSV/GHSA/CVE advisory IDs verified from the evidence brief.",
+    )
+    breaking_changes: list[str] = Field(
+        default_factory=list,
+        description="Key breaking changes or Python runtime compatibility constraints to address.",
+    )
+    migration_steps: list[str] = Field(
+        default_factory=list,
+        description="Ordered practical upgrade steps for the engineering team.",
+    )
+
+
+EVIDENCE_GATHERER_INSTRUCTIONS = """You are the DepGuard Evidence Gatherer.
+Your job is to inspect the user's Python dependency manifest and Python runtime version using the MCP tools.
+For each package in the manifest:
+1. Call `lookup_vulnerabilities` to check known OSV advisories.
+2. Call `get_package_metadata` to check latest version, `requires_python`, and dependencies.
+3. Call `get_release_notes` when upgrading across minor/major versions to spot breaking changes.
+
+Return a clear, factual Evidence Brief covering every package in the manifest, exact advisory IDs (GHSA/CVE/PYSEC) with severity and affected ranges, latest versions, `requires_python` constraints, and breaking-change highlights.
+Do NOT invent advisory IDs or versions that did not come from tool outputs."""
+
+
+UPGRADE_PLANNER_INSTRUCTIONS = """You are the DepGuard Upgrade Planner.
+You receive a developer's Python dependency manifest, their target Python runtime version, and an Evidence Brief collected by the Evidence Gatherer.
+Synthesize an actionable, accurate upgrade plan:
+- Set verdict to BLOCK if the pinned manifest has active HIGH or CRITICAL vulnerabilities, CAUTION if it has MEDIUM/LOW vulnerabilities or breaking changes / Python runtime compatibility cliffs, or SAFE if no active vulnerabilities and upgrades are clean.
+- Recommend exact target versions that fix active vulnerabilities AND remain compatible with the service's Python runtime version (`requires_python`).
+- Only cite advisory IDs (CVE/GHSA/PYSEC) that appear in the Evidence Brief.
+- Highlight real breaking changes and provide a clear step-by-step migration order."""
+
+
+def build_ollama_model(model_name: str) -> OpenAIChatModel:
+    api_key = os.environ.get("OLLAMA_API_KEY", "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Missing OLLAMA_API_KEY (or OPENROUTER_API_KEY) in environment.")
+    base_url = os.environ.get("OPENAI_BASE_URL", "https://ollama.com/v1").strip()
+    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
+    return OpenAIChatModel(model_name, provider=provider)
+
+
+async def run_depguard_turn1(
+    *,
+    manifest_text: str,
+    python_version: str,
+    goal: str,
+    mcp_url: str,
+    model_name: str,
+) -> tuple[str, UpgradePlan, list]:
+    """Execute Turn 1: Evidence Gatherer (via MCP) -> sibling Upgrade Planner."""
+    model = build_ollama_model(model_name)
+
+    mcp_toolset = MCPToolset(StreamableHttpTransport(mcp_url))
+    gatherer = Agent(
+        model,
+        name="depguard-evidence-gatherer",
+        instructions=EVIDENCE_GATHERER_INSTRUCTIONS,
+        toolsets=[mcp_toolset],
+        retries=2,
+    )
+
+    planner = Agent(
+        model,
+        name="depguard-upgrade-planner",
+        instructions=UPGRADE_PLANNER_INSTRUCTIONS,
+        output_type=UpgradePlan,
+        retries=2,
+    )
+
+    gatherer_prompt = (
+        f"Service Python runtime: {python_version}\n"
+        f"Upgrade goal: {goal}\n"
+        f"Manifest:\n```\n{manifest_text.strip()}\n```\n"
+        "Gather all relevant vulnerability, metadata, and release-note evidence via the MCP tools."
+    )
+
+    async with gatherer:
+        evidence_result = await gatherer.run(gatherer_prompt)
+    evidence_brief = str(evidence_result.output)
+
+    planner_prompt = (
+        f"Service Python runtime: {python_version}\n"
+        f"Upgrade goal: {goal}\n"
+        f"Manifest:\n```\n{manifest_text.strip()}\n```\n\n"
+        f"Evidence Brief from Evidence Gatherer:\n{evidence_brief}\n\n"
+        "Produce the structured UpgradePlan."
+    )
+    plan_result = await planner.run(planner_prompt)
+    return evidence_brief, plan_result.output, list(plan_result.all_messages())
+
+
+async def run_depguard_followup(
+    *,
+    followup_question: str,
+    message_history: list,
+    model_name: str,
+) -> str:
+    """Execute Turn 2 follow-up on the Upgrade Planner inside the same Sentry Conversation."""
+    model = build_ollama_model(model_name)
+    followup_agent = Agent(
+        model,
+        name="depguard-upgrade-planner",
+        instructions=(
+            "You are the DepGuard Upgrade Planner continuing an ongoing upgrade consultation. "
+            "Answer the engineer's follow-up concisely and accurately based strictly on the gathered evidence."
+        ),
+        retries=1,
+    )
+    res = await followup_agent.run(followup_question, message_history=message_history)
+    return str(res.output)
