@@ -3,18 +3,60 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
+import sentry_sdk
 import sqlalchemy as sa
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from depguard.db import DEFAULT_DB_PATH, create_db_engine
 
 
+def canonical_name(raw: str) -> str:
+    """PEP 503 name ('PyYAML' -> 'pyyaml', 'python_multipart' -> 'python-multipart').
+
+    Also drops extras and version specifiers a model may pass along ('sentry_sdk[fastapi]==2.10.0').
+    """
+    name = re.split(r"[\[<>=!~;\s]", raw.strip(), maxsplit=1)[0]
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def tool_failure(message: str) -> NoReturn:
+    """Fail a tool call with a message the model can act on.
+
+    ToolError text reaches the model (any other exception becomes an opaque "Error executing tool").
+    MCP returns it as a successful JSON-RPC response with isError=true, and Sentry's MCPIntegration
+    leaves that span "ok" (getsentry/sentry-python#7890), so mark the active mcp.server span here.
+    """
+    span = sentry_sdk.get_current_span()
+    if span is not None:
+        span.status = "error"
+        span.set_attribute("mcp.tool.result.is_error", True)
+    raise ToolError(message)
+
+
 def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServer:
-    """Create the DepGuard MCPServer (v0.1.0 baseline) backed by SQLAlchemy SQLite."""
+    """Create the DepGuard MCPServer backed by SQLAlchemy SQLite."""
     engine = create_db_engine(db_path)
+    with engine.connect() as conn:
+        indexed = [r[0] for r in conn.execute(sa.text("SELECT name FROM packages ORDER BY name"))]
+
+    def resolve(package_name: str) -> str:
+        """Normalize a package name and fail loudly if the index does not have it."""
+        if not package_name or not package_name.strip():
+            tool_failure("package_name must be a non-empty string")
+        name = canonical_name(package_name)
+        if name not in indexed:
+            tool_failure(
+                f"Unknown package {package_name!r} (normalized: {name!r}): it is not in the DepGuard index, "
+                "so its vulnerabilities are UNKNOWN, not zero. Report it as unchecked. "
+                f"Indexed packages: {', '.join(indexed)}."
+            )
+        return name
+
     server = MCPServer(
         name="depguard-osv-mcp",
         instructions="Query local PyPI package metadata, release notes, and OSV vulnerability advisories.",
@@ -22,9 +64,8 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
 
     @server.tool()
     def lookup_vulnerabilities(package_name: str, current_version: str = "") -> str:
-        """Look up known OSV vulnerabilities for a PyPI package."""
-        if not package_name or not package_name.strip():
-            raise ValueError("package_name must be a non-empty string")
+        """Look up known OSV vulnerabilities for a PyPI package (name is normalized, case-insensitive)."""
+        name = resolve(package_name)
         with engine.connect() as conn:
             rows = conn.execute(
                 sa.text(
@@ -36,7 +77,7 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
                     ORDER BY published DESC
                     """
                 ),
-                {"pkg": package_name},
+                {"pkg": name},
             ).mappings().all()
 
         results: list[dict[str, Any]] = []
@@ -58,6 +99,7 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
         return json.dumps(
             {
                 "query_package": package_name,
+                "package": name,
                 "current_version": current_version,
                 "count": len(results),
                 "vulnerabilities": results,
@@ -67,8 +109,7 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
     @server.tool()
     def get_package_metadata(package_name: str) -> str:
         """Fetch latest version, Python compatibility, license, dependencies, and recent releases."""
-        if not package_name or not package_name.strip():
-            raise ValueError("package_name must be a non-empty string")
+        name = resolve(package_name)
         with engine.connect() as conn:
             pkg = conn.execute(
                 sa.text(
@@ -78,11 +119,8 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
                     WHERE name = :pkg
                     """
                 ),
-                {"pkg": package_name},
+                {"pkg": name},
             ).mappings().first()
-
-            if pkg is None:
-                raise LookupError(f"Package not found in local index: {package_name!r}")
 
             rels = conn.execute(
                 sa.text(
@@ -94,7 +132,7 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
                     LIMIT 15
                     """
                 ),
-                {"pkg": package_name},
+                {"pkg": name},
             ).mappings().all()
 
         return json.dumps(
@@ -116,8 +154,7 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
     @server.tool()
     def get_release_notes(package_name: str, limit: int = 5) -> str:
         """Fetch recent release notes and breaking-change changelogs for a PyPI package."""
-        if not package_name or not package_name.strip():
-            raise ValueError("package_name must be a non-empty string")
+        name = resolve(package_name)
         with engine.connect() as conn:
             rows = conn.execute(
                 sa.text(
@@ -129,12 +166,12 @@ def create_depguard_mcp_server(db_path: Path | str = DEFAULT_DB_PATH) -> MCPServ
                     LIMIT :lim
                     """
                 ),
-                {"pkg": package_name, "lim": limit},
+                {"pkg": name, "lim": limit},
             ).mappings().all()
 
         return json.dumps(
             {
-                "package": package_name,
+                "package": name,
                 "count": len(rows),
                 "releases": [dict(r) for r in rows],
             }

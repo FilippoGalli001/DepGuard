@@ -172,16 +172,29 @@ async def test_mcp_server_tools_execute_real_sql() -> None:
     payload = json.loads(res.content[0].text)
     assert payload["count"] > 10
 
-    # v0.1.0 behaviour: an unnormalized name returns an empty result without any error...
+    # v0.2.0: names are PEP 503-normalized (v0.1.0 returned count 0 for "PyYAML", silently)...
     res = await srv.call_tool("lookup_vulnerabilities", {"package_name": "PyYAML", "current_version": "5.3.1"})
-    assert not res.is_error
-    assert json.loads(res.content[0].text)["count"] == 0
+    assert json.loads(res.content[0].text)["count"] > 0
+    meta = json.loads((await srv.call_tool("get_package_metadata", {"package_name": "Django"})).content[0].text)
+    assert meta["package"]["name"] == "django"
 
-    # ...while the metadata tool fails loudly on the same name (MCP v2 isError result, see #7890).
-    from mcp.server.mcpserver.exceptions import UnexpectedToolError
+    # ...and an unknown package is a deliberate ToolError whose message reaches the model
+    # (v0.1.0 raised LookupError, which the model only saw as an opaque "Error executing tool").
+    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
-    with pytest.raises(UnexpectedToolError):
-        await srv.call_tool("get_package_metadata", {"package_name": "PyYAML"})
+    with pytest.raises(ToolError, match="UNKNOWN, not zero") as exc_info:
+        await srv.call_tool("lookup_vulnerabilities", {"package_name": "left-pad"})
+    assert not isinstance(exc_info.value, UnexpectedToolError)
+
+
+def test_mcp_canonical_name() -> None:
+    from depguard.mcp_server import canonical_name
+
+    assert canonical_name("PyYAML") == "pyyaml"
+    assert canonical_name(" python_multipart ") == "python-multipart"
+    assert canonical_name("sentry_sdk[fastapi]==2.10.0") == "sentry-sdk"
+    assert canonical_name("Django>=4.2") == "django"
+    assert canonical_name("zope.interface") == "zope-interface"
 
 
 @needs_snapshot
