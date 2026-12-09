@@ -17,10 +17,17 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from depguard.db import DEFAULT_DB_PATH, create_db_engine
+from depguard.versions import (  # noqa: F401  (re-exported for callers and tests)
+    SEVERITY_RANK,
+    AdvisoryGroup,
+    AdvisoryRecord,
+    group_advisories,
+    python_compatible,
+    version_in_osv_range,
+)
 
 ADVISORY_ID_RE = re.compile(
     r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|PYSEC-\d{4}-\d{1,5})\b",
@@ -30,7 +37,6 @@ REQ_LINE_RE = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]+\])?\s*(==|>=|<=|~=|!=|>|<)?\s*([A-Za-z0-9.*+!_-]+)?"
 )
 
-SEVERITY_RANK = {"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 VERDICT_RANK = {"SAFE": 0, "CAUTION": 1, "BLOCK": 2}
 
 
@@ -61,49 +67,6 @@ def clean_target_version(raw: Any) -> str:
     return re.sub(r"^[><=~!^v\s]+", "", str(raw or "")).split(",")[0].strip()
 
 
-def version_in_osv_range(ver: Version, ranges: list[dict[str, str]], explicit_versions: list[str]) -> bool:
-    """Check if a PEP 440 Version falls inside any OSV ECOSYSTEM/SEMVER range or explicit version list."""
-    if str(ver) in explicit_versions:
-        return True
-    for r in ranges:
-        intro_s = r.get("introduced")
-        fixed_s = r.get("fixed")
-        last_s = r.get("last_affected")
-
-        if intro_s and intro_s != "0":
-            try:
-                if ver < Version(intro_s):
-                    continue
-            except InvalidVersion:
-                continue
-
-        if fixed_s:
-            try:
-                if ver >= Version(fixed_s):
-                    continue
-            except InvalidVersion:
-                continue
-        elif last_s:
-            try:
-                if ver > Version(last_s):
-                    continue
-            except InvalidVersion:
-                continue
-
-        return True
-    return False
-
-
-def python_compatible(python_version: str, requires_python: str) -> bool:
-    if not requires_python or not requires_python.strip():
-        return True
-    try:
-        spec = SpecifierSet(requires_python)
-        return Version(python_version) in spec
-    except (InvalidSpecifier, InvalidVersion):
-        return True
-
-
 def normalize_text(text: str) -> str:
     """NFKC + every Unicode dash -> '-'. gpt-oss often writes IDs as 'GHSA\u2011xxxx\u2011...' (non-breaking hyphen)."""
     text = unicodedata.normalize("NFKC", text or "")
@@ -117,66 +80,6 @@ def extract_advisory_ids(text: str) -> set[str]:
 def extract_cited_ids(cited: list[str]) -> set[str]:
     """IDs from the plan's cited_advisories, including entries like 'PYSEC-1 / GHSA-x (CVE-y)'."""
     return set().union(*(extract_advisory_ids(c) for c in cited or [] if c)) if cited else set()
-
-
-@dataclass
-class AdvisoryRecord:
-    id: str
-    package: str
-    severity: str
-    aliases: list[str]
-    summary: str
-    affected_ranges: list[dict[str, str]]
-    affected_versions: list[str]
-
-    def all_identifiers(self) -> set[str]:
-        return {self.id.upper(), *(a.upper() for a in self.aliases)}
-
-
-@dataclass
-class AdvisoryGroup:
-    """One real-world vulnerability, merged from every OSV record that shares an identifier."""
-
-    package: str
-    primary_id: str
-    identifiers: set[str]
-    severity: str
-    summary: str
-    records: list[AdvisoryRecord]
-
-    def affects(self, ver: Version) -> bool:
-        return any(version_in_osv_range(ver, r.affected_ranges, r.affected_versions) for r in self.records)
-
-
-def group_advisories(records: list[AdvisoryRecord]) -> list[AdvisoryGroup]:
-    """Merge records that share any identifier (GHSA <-> PYSEC <-> CVE) into one group."""
-    groups: list[tuple[set[str], list[AdvisoryRecord]]] = []
-    for rec in records:
-        ids = rec.all_identifiers()
-        overlapping = [g for g in groups if g[0] & ids]
-        merged_ids, merged_recs = set(ids), [rec]
-        for g in overlapping:
-            merged_ids |= g[0]
-            merged_recs.extend(g[1])
-            groups.remove(g)
-        groups.append((merged_ids, merged_recs))
-
-    result: list[AdvisoryGroup] = []
-    for ids, recs in groups:
-        recs_sorted = sorted(recs, key=lambda r: (not r.id.upper().startswith("GHSA-"), r.id))
-        severity = max((r.severity for r in recs), key=lambda s: SEVERITY_RANK.get(s, 0))
-        summary = next((r.summary for r in recs_sorted if r.summary), "")
-        result.append(
-            AdvisoryGroup(
-                package=recs[0].package,
-                primary_id=recs_sorted[0].id,
-                identifiers=ids,
-                severity=severity,
-                summary=summary,
-                records=recs_sorted,
-            )
-        )
-    return sorted(result, key=lambda g: g.primary_id)
 
 
 @dataclass

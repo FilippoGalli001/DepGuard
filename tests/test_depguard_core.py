@@ -170,11 +170,11 @@ async def test_mcp_server_tools_execute_real_sql() -> None:
     res = await srv.call_tool("lookup_vulnerabilities", {"package_name": "urllib3", "current_version": "2.0.7"})
     assert not res.is_error
     payload = json.loads(res.content[0].text)
-    assert payload["count"] > 10
+    assert payload["affected"] and payload["active_count"] >= 1
 
     # v0.2.0: names are PEP 503-normalized (v0.1.0 returned count 0 for "PyYAML", silently)...
     res = await srv.call_tool("lookup_vulnerabilities", {"package_name": "PyYAML", "current_version": "5.3.1"})
-    assert json.loads(res.content[0].text)["count"] > 0
+    assert json.loads(res.content[0].text)["active_count"] > 0
     meta = json.loads((await srv.call_tool("get_package_metadata", {"package_name": "Django"})).content[0].text)
     assert meta["package"]["name"] == "django"
 
@@ -183,7 +183,7 @@ async def test_mcp_server_tools_execute_real_sql() -> None:
     from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
     with pytest.raises(ToolError, match="UNKNOWN, not zero") as exc_info:
-        await srv.call_tool("lookup_vulnerabilities", {"package_name": "left-pad"})
+        await srv.call_tool("lookup_vulnerabilities", {"package_name": "left-pad", "current_version": "1.3.0"})
     assert not isinstance(exc_info.value, UnexpectedToolError)
 
 
@@ -223,3 +223,39 @@ def test_grounding_covers_ids_quoted_in_release_notes(oracle: DeterministicOracl
     # Real ID is CVE-2025-66471 (urllib3); gpt-oss:120b wrote 2023 in the pilot: not grounded.
     assert "CVE-2025-66471" in oracle.grounded_ids
     assert "CVE-2023-66471" not in oracle.grounded_ids
+
+
+async def _lookup(srv, **args) -> dict:
+    return json.loads((await srv.call_tool("lookup_vulnerabilities", args)).content[0].text)
+
+
+@pytest.mark.asyncio
+@needs_snapshot
+async def test_v03_lookup_agrees_with_oracle_on_every_scenario_pin(oracle: DeterministicOracle) -> None:
+    """The tool and the oracle share versions.py; this pins that they return the same vulnerabilities."""
+    srv = create_depguard_mcp_server(DEFAULT_DB_PATH)
+    for sc in SCENARIOS:
+        for pkg, ver in parse_manifest_pins(sc.manifest):
+            out = await _lookup(srv, package_name=pkg, current_version=ver, python_version=sc.python_version)
+            expected = {g.primary_id for g in oracle.active_groups_for(pkg, ver)}
+            assert {a["id"] for a in out["active_advisories"]} == expected, (sc.id, pkg, ver)
+            if out["first_safe_version"]:
+                assert oracle.active_groups_for(pkg, out["first_safe_version"]) == [], (sc.id, pkg)
+
+
+@pytest.mark.asyncio
+@needs_snapshot
+async def test_v03_lookup_is_compact_and_explicit() -> None:
+    srv = create_depguard_mcp_server(DEFAULT_DB_PATH)
+    out = await _lookup(srv, package_name="PyYAML", current_version="5.3.1")
+    assert out["max_severity"] == "CRITICAL" and out["first_safe_version"] == "5.4"
+    assert "CVE-2020-14343" in out["active_advisories"][0]["aliases"]
+    assert "details" not in out["active_advisories"][0]
+    # Pillow on Python 3.10 (sc08): every release that still supports 3.10 has known CRITICAL advisories.
+    out = await _lookup(srv, package_name="pillow", current_version="12.3.0", python_version="3.10")
+    assert out["affected"] and out["first_safe_version"] is None and "Python 3.10" in out["warning"]
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="current_version is required"):
+        await srv.call_tool("lookup_vulnerabilities", {"package_name": "requests", "current_version": ""})

@@ -290,8 +290,7 @@ def rescore_report(path: Path, db_path: Path) -> dict[str, Any]:
     for row in report["results"]:
         sc = by_id[row["scenario_id"]]
         if row.get("error"):
-            row["eval"]["failure_reasons"] = [f"runtime_error:{row['error'][:160]}"]
-            continue
+            continue  # crashed runs have no output to score; keep the reason recorded at run time
         plan = row.get("plan") or {}
         row["eval"] = asdict(
             oracle.evaluate(
