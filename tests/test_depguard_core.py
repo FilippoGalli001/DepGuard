@@ -300,3 +300,100 @@ def test_v04_plan_contract_separates_current_gate_from_upgrade_risk() -> None:
     assert "AS PINNED TODAY" in (fields["verdict"].description or "")
     assert "upgrade_risk" in fields and fields["upgrade_risk"].is_required()
     assert "does not lower the verdict" in UPGRADE_PLANNER_INSTRUCTIONS
+
+
+# --- v0.5.0: advisory-ID provenance check (no model calls: Pydantic AI FunctionModel) ---
+
+TOOL_ID = "GHSA-9HJG-9R4M-MVJ7"
+TYPO_ID = "GHSA‑9HJG‑9R4M‑MJV7"  # the v0.3/v0.4 transposition, with gpt-oss's U+2011 hyphens
+
+
+def _fake_lookup(package_name: str) -> dict:
+    """Stand-in for the MCP lookup tool."""
+    return {"package": package_name, "active_advisories": [{"id": "GHSA-9hjg-9r4m-mvj7", "aliases": ["CVE-2025-66471"]}]}
+
+
+def _gatherer_with_answers(answers: list[str]):
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.toolsets import FunctionToolset
+
+    from depguard.agents import build_gatherer
+
+    seen: list[list] = []
+
+    def model(messages, info):
+        seen.append(messages)
+        if len(seen) == 1:
+            return ModelResponse(parts=[ToolCallPart("_fake_lookup", {"package_name": "pillow"})])
+        return ModelResponse(parts=[TextPart(answers[min(len(seen) - 2, len(answers) - 1)])])
+
+    return build_gatherer(FunctionModel(model), [FunctionToolset([_fake_lookup])]), seen
+
+
+def _feedback(messages) -> str:
+    return "\n".join(str(getattr(p, "content", "")) for p in messages[-1].parts)
+
+
+def test_v05_closest_id_only_for_an_unambiguous_near_miss() -> None:
+    from depguard.provenance import closest_id, osa_distance
+
+    assert osa_distance("MVJ7", "MJV7") == 1
+    assert closest_id("GHSA-9HJG-9R4M-MJV7", {TOOL_ID, "GHSA-22HG-R758-RRW9"}) == TOOL_ID
+    assert closest_id("CVE-2023-66471", {"CVE-2025-66471", TOOL_ID}) == "CVE-2025-66471"
+    assert closest_id("GHSA-819F-6HJQ-49WD", {"GHSA-296W-6QHQ-GF92"}) is None  # too far: no guess
+    assert closest_id("GHSA-AAAA-BBBB-CCCC", {"GHSA-AAAA-BBBB-CCCD", "GHSA-AAAA-BBBB-CCCE"}) is None  # ambiguous
+    assert closest_id("CVE-2025-66470", {TOOL_ID}) is None  # different kind
+
+
+def test_v05_gatherer_retry_names_the_closest_tool_id_and_rejects_a_repeated_typo() -> None:
+    gatherer, seen = _gatherer_with_answers(
+        [f"Pillow: {TYPO_ID} (HIGH).", f"Pillow: {TYPO_ID} (HIGH).", f"Pillow: {TOOL_ID} (HIGH), CVE-2025-66471."]
+    )
+    result = gatherer.run_sync("Manifest: pillow==10.2.0")
+
+    assert TOOL_ID in result.output
+    assert len(seen) == 4  # tool call, typo, same typo again (retry feedback is not a source), fixed
+    assert f"closest ID in the tool outputs of this session: {TOOL_ID}" in _feedback(seen[2])
+    assert "GHSA-9HJG-9R4M-MJV7" in _feedback(seen[3])
+
+
+def test_v05_gatherer_fails_loudly_when_the_retry_budget_runs_out() -> None:
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    gatherer, seen = _gatherer_with_answers([f"Pillow: {TYPO_ID}."])
+    with pytest.raises(UnexpectedModelBehavior):
+        gatherer.run_sync("Manifest: pillow==10.2.0")
+    assert len(seen) == 4  # 1 tool call + 3 output attempts (retries=2)
+
+
+def test_v05_ids_in_the_users_own_prompt_are_allowed() -> None:
+    gatherer, _ = _gatherer_with_answers(["You asked about CVE-2024-0001; Pillow has GHSA-9HJG-9R4M-MVJ7."])
+    assert "CVE-2024-0001" in gatherer.run_sync("Is CVE-2024-0001 relevant? Manifest: pillow==10.2.0").output
+
+
+def test_v05_planner_checks_every_field_against_the_gatherers_tool_ids() -> None:
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from depguard.agents import build_planner
+
+    def plan(step: str) -> dict:
+        return {
+            "verdict": "BLOCK", "upgrade_risk": "MEDIUM", "summary": "Pillow has an active HIGH advisory.",
+            "target_versions": {"Pillow": "12.3.0"}, "cited_advisories": [TOOL_ID],
+            "breaking_changes": [], "migration_steps": [step],
+        }
+
+    seen: list[list] = []
+
+    def model(messages, info):
+        seen.append(messages)
+        step = f"Re-test the fix for {TYPO_ID}." if len(seen) == 1 else f"Re-test the fix for {TOOL_ID}."
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, plan(step))])
+
+    result = build_planner(FunctionModel(model)).run_sync("Evidence Brief: ...", deps=frozenset({TOOL_ID}))
+
+    assert len(seen) == 2
+    assert TOOL_ID in result.output.migration_steps[0]
+    assert f"closest ID in the tool outputs behind the Evidence Brief: {TOOL_ID}" in _feedback(seen[1])

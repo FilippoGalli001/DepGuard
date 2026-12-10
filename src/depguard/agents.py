@@ -4,18 +4,26 @@ Both agents run as sibling `gen_ai.invoke_agent` spans inside one Sentry distrib
   FastAPI POST /api/plan
     ├── invoke_agent depguard-evidence-gatherer  (calls Streamable HTTP MCPServer -> SQLite)
     └── invoke_agent depguard-upgrade-planner    (synthesizes UpgradePlan & handles follow-ups)
+
+v0.5.0: both agents' outputs pass an advisory-ID provenance check (depguard.provenance): an ID
+that no tool returned in this session sends the agent back with a ModelRetry.
 """
 
 from __future__ import annotations
 
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.mcp import MCPToolset, StreamableHttpTransport
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+
+from depguard.provenance import check_provenance, source_ids
+
+GATHERER_NAME = "depguard-evidence-gatherer"
+PLANNER_NAME = "depguard-upgrade-planner"
 
 
 class UpgradePlan(BaseModel):
@@ -85,6 +93,57 @@ def build_ollama_model(model_name: str) -> OpenAIChatModel:
     return OpenAIChatModel(model_name, provider=provider)
 
 
+def plan_texts(plan: UpgradePlan) -> list[str]:
+    """Every free-text and list field of a plan, where an advisory ID could be written."""
+    return [
+        plan.summary,
+        *plan.cited_advisories,
+        *plan.breaking_changes,
+        *plan.migration_steps,
+        *plan.target_versions.keys(),
+        *plan.target_versions.values(),
+    ]
+
+
+def build_gatherer(model: Any, toolsets: list) -> Agent[None, str]:
+    gatherer = Agent(
+        model,
+        name=GATHERER_NAME,
+        instructions=EVIDENCE_GATHERER_INSTRUCTIONS,
+        toolsets=toolsets,
+        retries=2,
+    )
+
+    @gatherer.output_validator
+    def brief_ids_come_from_tools(ctx: RunContext[None], output: str) -> str:
+        allowed = source_ids(ctx.messages, ctx.prompt)
+        check_provenance(GATHERER_NAME, [output], allowed, "the tool outputs of this session", ctx.retry)
+        return output
+
+    return gatherer
+
+
+def build_planner(model: Any) -> Agent[frozenset[str], UpgradePlan]:
+    """`deps` is the set of advisory IDs the Evidence Gatherer's tools returned (plus the user's prompt)."""
+    planner = Agent(
+        model,
+        name=PLANNER_NAME,
+        instructions=UPGRADE_PLANNER_INSTRUCTIONS,
+        output_type=UpgradePlan,
+        deps_type=frozenset,
+        retries=2,
+    )
+
+    @planner.output_validator
+    def plan_ids_come_from_tools(ctx: RunContext[frozenset[str]], output: UpgradePlan) -> UpgradePlan:
+        check_provenance(
+            PLANNER_NAME, plan_texts(output), set(ctx.deps), "the tool outputs behind the Evidence Brief", ctx.retry
+        )
+        return output
+
+    return planner
+
+
 async def run_depguard_turn1(
     *,
     manifest_text: str,
@@ -97,21 +156,8 @@ async def run_depguard_turn1(
     model = build_ollama_model(model_name)
 
     mcp_toolset = MCPToolset(StreamableHttpTransport(mcp_url))
-    gatherer = Agent(
-        model,
-        name="depguard-evidence-gatherer",
-        instructions=EVIDENCE_GATHERER_INSTRUCTIONS,
-        toolsets=[mcp_toolset],
-        retries=2,
-    )
-
-    planner = Agent(
-        model,
-        name="depguard-upgrade-planner",
-        instructions=UPGRADE_PLANNER_INSTRUCTIONS,
-        output_type=UpgradePlan,
-        retries=2,
-    )
+    gatherer = build_gatherer(model, [mcp_toolset])
+    planner = build_planner(model)
 
     gatherer_prompt = (
         f"Service Python runtime: {python_version}\n"
@@ -123,6 +169,7 @@ async def run_depguard_turn1(
     async with gatherer:
         evidence_result = await gatherer.run(gatherer_prompt)
     evidence_brief = str(evidence_result.output)
+    allowed_ids = frozenset(source_ids(evidence_result.all_messages(), gatherer_prompt))
 
     planner_prompt = (
         f"Service Python runtime: {python_version}\n"
@@ -131,7 +178,7 @@ async def run_depguard_turn1(
         f"Evidence Brief from Evidence Gatherer:\n{evidence_brief}\n\n"
         "Produce the structured UpgradePlan."
     )
-    plan_result = await planner.run(planner_prompt)
+    plan_result = await planner.run(planner_prompt, deps=allowed_ids)
     return evidence_brief, plan_result.output, list(plan_result.all_messages())
 
 
@@ -145,7 +192,7 @@ async def run_depguard_followup(
     model = build_ollama_model(model_name)
     followup_agent = Agent(
         model,
-        name="depguard-upgrade-planner",
+        name=PLANNER_NAME,
         instructions=(
             "You are the DepGuard Upgrade Planner continuing an ongoing upgrade consultation. "
             "Answer the engineer's follow-up concisely and accurately based strictly on the gathered evidence."

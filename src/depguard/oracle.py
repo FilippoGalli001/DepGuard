@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,12 @@ import sqlalchemy as sa
 from packaging.version import InvalidVersion, Version
 
 from depguard.db import DEFAULT_DB_PATH, create_db_engine
+from depguard.provenance import (  # noqa: F401  (shared ID parser; re-exported for callers and tests)
+    ADVISORY_ID_RE,
+    extract_advisory_ids,
+    extract_cited_ids,
+    normalize_text,
+)
 from depguard.versions import (  # noqa: F401  (re-exported for callers and tests)
     SEVERITY_RANK,
     AdvisoryGroup,
@@ -29,10 +34,6 @@ from depguard.versions import (  # noqa: F401  (re-exported for callers and test
     version_in_osv_range,
 )
 
-ADVISORY_ID_RE = re.compile(
-    r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|PYSEC-\d{4}-\d{1,5})\b",
-    re.IGNORECASE,
-)
 # "Python 3.11", "python >= 3.12", "Python runtime to 3.11": a Python version mentioned in the plan.
 PYTHON_MENTION_RE = re.compile(r"python[^0-9\n]{0,24}?(3\.\d{1,2})\b", re.IGNORECASE)
 REQ_LINE_RE = re.compile(
@@ -67,21 +68,6 @@ def parse_manifest_pins(manifest_text: str) -> list[tuple[str, str]]:
 def clean_target_version(raw: Any) -> str:
     """'>=2.2.2' -> '2.2.2', 'v1.0' -> '1.0', '2.32.4, <3' -> '2.32.4'."""
     return re.sub(r"^[><=~!^v\s]+", "", str(raw or "")).split(",")[0].strip()
-
-
-def normalize_text(text: str) -> str:
-    """NFKC + every Unicode dash -> '-'. gpt-oss often writes IDs as 'GHSA\u2011xxxx\u2011...' (non-breaking hyphen)."""
-    text = unicodedata.normalize("NFKC", text or "")
-    return "".join("-" if (unicodedata.category(ch) == "Pd" or ch == "\u2212") else ch for ch in text)
-
-
-def extract_advisory_ids(text: str) -> set[str]:
-    return {m.upper() for m in ADVISORY_ID_RE.findall(normalize_text(text))}
-
-
-def extract_cited_ids(cited: list[str]) -> set[str]:
-    """IDs from the plan's cited_advisories, including entries like 'PYSEC-1 / GHSA-x (CVE-y)'."""
-    return set().union(*(extract_advisory_ids(c) for c in cited or [] if c)) if cited else set()
 
 
 @dataclass
