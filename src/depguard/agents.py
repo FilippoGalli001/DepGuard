@@ -22,7 +22,19 @@ class UpgradePlan(BaseModel):
     """Structured upgrade risk assessment produced by the Upgrade Planner agent."""
 
     verdict: Literal["SAFE", "CAUTION", "BLOCK"] = Field(
-        description="SAFE if current stack has no active CVEs and upgrades cleanly; CAUTION for medium/breaking risks; BLOCK if HIGH/CRITICAL CVEs or runtime incompatibilities exist."
+        description=(
+            "Release gate for the manifest AS PINNED TODAY, before any upgrade. "
+            "BLOCK: at least one pinned package has an active HIGH or CRITICAL advisory. "
+            "CAUTION: the pinned packages have active advisories, all MEDIUM, LOW or UNKNOWN. "
+            "SAFE: no pinned package has an active advisory. "
+            "Judge the current pins only: an upgrade that would fix everything does not lower the verdict."
+        )
+    )
+    upgrade_risk: Literal["LOW", "MEDIUM", "HIGH"] = Field(
+        description=(
+            "Risk of applying the recommended upgrade itself: breaking changes, major-version jumps, "
+            "or a required Python runtime upgrade."
+        )
     )
     summary: str = Field(description="Concise 2-4 sentence executive summary of findings and migration risk.")
     target_versions: dict[str, str] = Field(
@@ -57,7 +69,8 @@ Do NOT invent advisory IDs or versions that did not come from tool outputs."""
 UPGRADE_PLANNER_INSTRUCTIONS = """You are the DepGuard Upgrade Planner.
 You receive a developer's Python dependency manifest, their target Python runtime version, and an Evidence Brief collected by the Evidence Gatherer.
 Synthesize an actionable, accurate upgrade plan:
-- Set verdict to BLOCK if the pinned manifest has active HIGH or CRITICAL vulnerabilities, CAUTION if it has MEDIUM/LOW vulnerabilities or breaking changes / Python runtime compatibility cliffs, or SAFE if no active vulnerabilities and upgrades are clean.
+- `verdict` gates the manifest as pinned today, before any upgrade: BLOCK if a pinned package has an active HIGH or CRITICAL vulnerability, CAUTION if its active vulnerabilities are all MEDIUM/LOW/UNKNOWN, SAFE only if there are none. A plan that fixes everything does not lower the verdict.
+- `upgrade_risk` rates the recommended upgrade itself (breaking changes, major versions, Python runtime constraints).
 - Recommend exact target versions that fix active vulnerabilities AND remain compatible with the service's Python runtime version (`requires_python`).
 - Only cite advisory IDs (CVE/GHSA/PYSEC) that appear in the Evidence Brief.
 - Highlight real breaking changes and provide a clear step-by-step migration order."""

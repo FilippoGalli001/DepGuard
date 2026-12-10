@@ -291,3 +291,12 @@ def test_runtime_upgrade_is_accepted_only_when_no_safe_release_fits_the_runtime(
         plan_text="Upgrade to Python 3.11 and fastapi 0.162.7.",
     )
     assert ev.python_incompatible_targets
+
+
+def test_v04_plan_contract_separates_current_gate_from_upgrade_risk() -> None:
+    from depguard.agents import UPGRADE_PLANNER_INSTRUCTIONS, UpgradePlan
+
+    fields = UpgradePlan.model_fields
+    assert "AS PINNED TODAY" in (fields["verdict"].description or "")
+    assert "upgrade_risk" in fields and fields["upgrade_risk"].is_required()
+    assert "does not lower the verdict" in UPGRADE_PLANNER_INSTRUCTIONS
