@@ -117,7 +117,11 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     silent = sum(1 for r in rows if r["eval"]["silent_failure"])
     m = [r["sentry"] for r in rows if r.get("sentry")]
     tokens = [x["total_tokens"] for x in m if x["total_tokens"] is not None]
-    costs = [x["total_cost_usd"] for x in m if x["total_cost_usd"] is not None]
+    # Sentry prices tokens at ingestion from a model price list. A conversation with tokens but a
+    # cost of exactly 0 was not priced (seen for gpt-oss:120b from 2026-12-10 ~16:59 UTC): treat it
+    # as missing, never as free.
+    unpriced = [x for x in m if not x["total_cost_usd"] and (x["total_tokens"] or 0) > 0]
+    costs = [x["total_cost_usd"] for x in m if x["total_cost_usd"] and x not in unpriced]
     durations = [x["duration_s"] for x in m if x["duration_s"] is not None]
     tool_calls = sum(x["tool_calls"] or 0 for x in m)
     tool_errors = sum(x["tool_errors"] or 0 for x in m)
@@ -136,9 +140,10 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tool_calls": tool_calls,
         "tool_errors": tool_errors,
         "tool_error_rate": round(tool_errors / tool_calls, 4) if tool_calls else None,
-        "total_cost_usd": round(total_cost, 6),
-        # Only meaningful when every run has Sentry data.
-        "cost_per_passed_run_usd": round(total_cost / passed, 6) if passed and len(m) == n else None,
+        "unpriced_runs": len(unpriced),
+        # Cost figures are only reported when every run has Sentry data and a Sentry price.
+        "total_cost_usd": round(total_cost, 6) if len(m) == n and not unpriced else None,
+        "cost_per_passed_run_usd": round(total_cost / passed, 6) if passed and len(m) == n and not unpriced else None,
     }
 
 
