@@ -633,8 +633,9 @@
     "tool_calls": 68,
     "tool_errors": 9,
     "tool_error_rate": 0.1324,
+    "unpriced_runs": 0,
     "total_cost_usd": 0.084257,
     "cost_per_passed_run_usd": 0.042129
   },
-  "oracle_rescored_at_commit": "43c86bf490895cd84cda1243dd9a0e5f05e9786e"
+  "oracle_rescored_at_commit": "17af76026e46030a014133a376069531b39b6245"
 }

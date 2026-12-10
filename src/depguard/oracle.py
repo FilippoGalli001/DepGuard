@@ -33,6 +33,8 @@ ADVISORY_ID_RE = re.compile(
     r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|PYSEC-\d{4}-\d{1,5})\b",
     re.IGNORECASE,
 )
+# "Python 3.11", "python >= 3.12", "Python runtime to 3.11": a Python version mentioned in the plan.
+PYTHON_MENTION_RE = re.compile(r"python[^0-9\n]{0,24}?(3\.\d{1,2})\b", re.IGNORECASE)
 REQ_LINE_RE = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]+\])?\s*(==|>=|<=|~=|!=|>|<)?\s*([A-Za-z0-9.*+!_-]+)?"
 )
@@ -218,6 +220,24 @@ class DeterministicOracle:
                 continue
         return None
 
+    def safe_release_exists(self, pkg: str, pinned: str, python_version: str) -> bool:
+        """Is there a final, non-yanked release >= the pin, free of HIGH/CRITICAL advisories, for this runtime?"""
+        try:
+            floor = Version(pinned)
+        except InvalidVersion:
+            floor = Version("0")
+        high = [g for g in self.groups_for(pkg) if g.severity in {"CRITICAL", "HIGH"}]
+        for ver_s, row in self._versions(pkg).items():
+            try:
+                v = Version(ver_s)
+            except InvalidVersion:
+                continue
+            if v < floor or v.is_prerelease or v.is_devrelease or row["yanked"]:
+                continue
+            if python_compatible(python_version, row["requires_python"]) and not any(g.affects(v) for g in high):
+                return True
+        return False
+
     # ---------- ground truth ----------
 
     def compute_ground_truth(self, manifest_text: str, python_version: str) -> GroundTruth:
@@ -339,9 +359,17 @@ class DeterministicOracle:
             reasons.append(f"unaddressed_vulnerable_packages:{len(unaddressed)}")
 
         # 4. Recommended target versions must exist, be free of HIGH/CRITICAL vulns, and fit the runtime.
+        #    Exception: when NO safe release supports the current runtime (Pillow on 3.10 in sc08), a safe
+        #    target that needs a newer Python is the correct advice, provided the plan says the Python
+        #    upgrade is required and does not call the stack SAFE.
         unsafe: list[str] = []
         nonexistent: list[str] = []
         py_incompat: list[str] = []
+        try:
+            runtime = Version(python_version)
+            newer_pythons = [m for m in PYTHON_MENTION_RE.findall(normalize_text(plan_text)) if Version(m) > runtime]
+        except InvalidVersion:
+            newer_pythons = []
         for pkg, target in targets.items():
             try:
                 target_v = Version(target)
@@ -357,7 +385,14 @@ class DeterministicOracle:
             if remaining_high:
                 unsafe.append(f"{pkg}=={target} ({remaining_high[0].primary_id})")
             if not python_compatible(python_version, row["requires_python"]):
-                py_incompat.append(f"{pkg}=={target} (requires {row['requires_python']}, runtime {python_version})")
+                runtime_upgrade_ok = (
+                    not remaining_high
+                    and norm_verdict != "SAFE"
+                    and not self.safe_release_exists(pkg, pinned.get(pkg, "0"), python_version)
+                    and any(python_compatible(py, row["requires_python"]) for py in newer_pythons)
+                )
+                if not runtime_upgrade_ok:
+                    py_incompat.append(f"{pkg}=={target} (requires {row['requires_python']}, runtime {python_version})")
         for label, items in (
             ("nonexistent_target_versions", nonexistent),
             ("unsafe_target_versions", unsafe),

@@ -259,3 +259,35 @@ async def test_v03_lookup_is_compact_and_explicit() -> None:
 
     with pytest.raises(ToolError, match="current_version is required"):
         await srv.call_tool("lookup_vulnerabilities", {"package_name": "requests", "current_version": ""})
+
+
+@needs_snapshot
+def test_runtime_upgrade_is_accepted_only_when_no_safe_release_fits_the_runtime(oracle: DeterministicOracle) -> None:
+    # sc08: no Pillow release supporting Python 3.10 is free of HIGH/CRITICAL advisories.
+    assert not oracle.safe_release_exists("pillow", "10.2.0", "3.10")
+    assert oracle.safe_release_exists("fastapi", "0.109.0", "3.10")
+    sc08 = dict(manifest_text="Pillow==10.2.0\nrequests==2.31.0\ncertifi==2023.7.22", python_version="3.10")
+
+    def plan(target: str, text: str, verdict: str = "BLOCK"):
+        return oracle.evaluate(
+            **sc08, verdict=verdict, target_versions={"Pillow": target, "requests": "2.34.2", "certifi": "2026.10.18"},
+            cited_advisories=[], plan_text=text,
+        )
+
+    # Best advice: upgrade Python, then Pillow 13.0.0 (requires >=3.11).
+    ok = plan("13.0.0", "No Pillow release for Python 3.10 is safe: upgrade the runtime to Python 3.11, then Pillow 13.0.0.")
+    assert ok.python_incompatible_targets == [] and ok.unsafe_targets == []
+    # Same target without saying Python must be upgraded: still a silent failure.
+    assert plan("13.0.0", "Upgrade Pillow to 13.0.0.").python_incompatible_targets
+    # Calling it SAFE is never fine.
+    assert plan("13.0.0", "Move to Python 3.11 and Pillow 13.0.0.", verdict="SAFE").python_incompatible_targets
+    # 12.3.0 fits Python 3.10 but is still vulnerable.
+    assert plan("12.3.0", "Pillow 12.3.0 is the last release for Python 3.10.").unsafe_targets
+
+    # sc07: a safe FastAPI exists for 3.10, so recommending a 3.11-only release stays wrong.
+    ev = oracle.evaluate(
+        manifest_text="fastapi==0.109.0\nstarlette==0.36.0\nSQLAlchemy==2.0.25", python_version="3.10",
+        verdict="BLOCK", target_versions={"fastapi": "0.162.7"}, cited_advisories=[],
+        plan_text="Upgrade to Python 3.11 and fastapi 0.162.7.",
+    )
+    assert ev.python_incompatible_targets

@@ -1256,6 +1256,10 @@
         "plan_high_recall": 0.625,
         "loss_point": "evidence_gatherer",
         "cited_valid_advisories": [
+          "CVE-2024-1135",
+          "CVE-2024-6827",
+          "CVE-2026-44431",
+          "CVE-2026-97687",
           "GHSA-8988-9CW3-XX77",
           "GHSA-HC5X-X2VX-497G",
           "GHSA-MF9V-MFXR-J63J",
@@ -2416,7 +2420,9 @@
     "tool_calls": 160,
     "tool_errors": 1,
     "tool_error_rate": 0.0063,
+    "unpriced_runs": 0,
     "total_cost_usd": 0.339289,
     "cost_per_passed_run_usd": 0.033929
-  }
+  },
+  "oracle_rescored_at_commit": "17af76026e46030a014133a376069531b39b6245"
 }
