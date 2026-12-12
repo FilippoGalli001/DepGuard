@@ -49,15 +49,14 @@ python -m pytest
 ## How it works
 
 ```mermaid
+%%{init: {"flowchart": {"rankSpacing": 26, "nodeSpacing": 24}}}%%
 flowchart LR
-    U[Manifest, Python version, goal] --> API[FastAPI<br/>POST /api/plan]
-    API --> G[Evidence Gatherer]
-    G <-->|MCP over HTTP| M[MCP server<br/>4 tools]
-    M --> DB[(SQLite snapshot<br/>OSV, PyPI, release notes)]
-    G -->|Evidence Brief| C1{{provenance check}}
-    C1 --> P[Upgrade Planner<br/>no tools]
-    P -->|typed plan| C2{{provenance check}}
-    C2 --> R[Upgrade plan]
+    A["POST<br/>/api/plan"] --> G["Evidence<br/>Gatherer"]
+    G -->|brief| C1["Provenance<br/>check"]
+    C1 --> P["Upgrade<br/>Planner"]
+    P -->|plan| C2["Provenance<br/>check"]
+    G <-->|MCP| M["MCP server<br/>4 tools"]
+    M --> DB[("SQLite<br/>snapshot")]
 ```
 
 - **Evidence Gatherer** calls the tools and writes an Evidence Brief.
