@@ -4,7 +4,7 @@ DepGuard plans dependency upgrades for Python services. Give it a pinned manifes
 
 It is also an experiment. I ran five releases of the same agent through 500 benchmark runs, traced all of them with [Sentry Agent Tracing](https://docs.sentry.io/ai/monitoring/agents/), and used the traces to decide what to fix next. This repository holds the code, the frozen data, every stored result, and the exported spans of the traces I cite.
 
-I built it for the DEV [Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02). The code is frozen at `v0.5.0`.
+The full story is in the post [My AI guardrail caught one wrong ID twice. Then it let two through.](https://dev.to/falafel001/my-ai-guardrail-caught-one-wrong-id-twice-then-it-let-two-through-3ihf) I wrote it for the DEV [Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02). The code is frozen at `v0.5.0`.
 
 ## Results
 
@@ -74,7 +74,7 @@ Tracing is set up in [`telemetry.py`](src/depguard/telemetry.py) with `sentry-sd
 
 Every provenance check is also a span, `depguard.provenance_check`, with the number of IDs it checked, allowed and rejected, the outcome, the rejected IDs and the suggested ones.
 
-The traces cited in the post are exported in [`verification/traces/`](verification/traces), because Sentry trace pages need access to my organization. Each file holds the spans as returned by Sentry's API: hierarchy, status, duration, token counts, tool arguments and results, and model outputs.
+The traces cited in the [post](https://dev.to/falafel001/my-ai-guardrail-caught-one-wrong-id-twice-then-it-let-two-through-3ihf) are exported in [`verification/traces/`](verification/traces), because Sentry trace pages need access to my organization. Each file holds the spans as returned by Sentry's API: hierarchy, status, duration, token counts, tool arguments and results, and model outputs.
 
 | trace | release | what it shows |
 |---|---|---|
@@ -153,4 +153,4 @@ The tags `v0.1.0` to `v0.5.0` mark the code of each measured release. The versio
 
 The code is under the [MIT licence](LICENSE). The data, and the advisory text quoted in the reports and traces, keep the licences of their sources: see [`data/README.md`](data/README.md).
 
-I used AI assistants throughout this project, including implementation, analysis and editing.
+I used AI assistants throughout this project, including implementation, analysis and writing.
