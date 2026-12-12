@@ -3,7 +3,7 @@
     python verification/verify_results.py
 
 1. Snapshot        data/depguard.db still has the SHA-256 recorded when it was frozen.
-2. Recorded score  the oracle, run again on the 500 stored plans, gives the recorded results.
+2. Recorded score  the oracle, run again on the 430 plans returned by the 500 runs, gives the recorded results.
 3. Malformed IDs   advisory IDs that the parser shared by the guardrail and the oracle never sees.
                    This part uses its own parser on purpose.
 4. Version math    the module shared by the lookup tool and the oracle, against the affected-version lists in OSV.
@@ -152,7 +152,8 @@ def check_malformed(runs: dict[str, list[dict]]) -> None:
         check((plans, passed_with) == PUBLISHED_MALFORMED[release], f"{release}: {plans} plans, {passed_with} recorded as passed")
         first_last[release] = PUBLISHED[release][0] - passed_with
     total = sum(p for p, _ in PUBLISHED_MALFORMED.values()), sum(p for _, p in PUBLISHED_MALFORMED.values())
-    print(f"  Total: {total[0]} plans of 500, {total[1]} recorded as passed.")
+    returned = sum(bool(row.get("plan")) for rows in runs.values() for row in rows)
+    print(f"  Total: {total[0]} of the {returned} plans returned by the 500 runs, {total[1]} recorded as passed.")
     print(f"  Counted as failures, v0.1 -> v0.5 would read {first_last['v0.1']} -> {first_last['v0.5']} instead of 36 -> 87.")
 
 
@@ -187,7 +188,7 @@ def check_versions(runs: dict[str, list[dict]]) -> None:
         for row in rows
         for name, version in ((row.get("plan") or {}).get("target_versions") or {}).items()
     }
-    for label, items in (("pinned versions in the 25 scenarios", pins), ("target versions in the 500 plans", targets - pins)):
+    for label, items in (("pinned versions in the 25 scenarios", pins), ("target versions in the returned plans", targets - pins)):
         compared, different = 0, []
         for pkg, text in sorted(items):
             version = parse(text)

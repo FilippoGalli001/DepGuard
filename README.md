@@ -18,7 +18,7 @@ I built it for the DEV [Sentry Agent Tracing Challenge](https://dev.to/challenge
 
 Each release ran 25 scenarios × 2 models (`gpt-oss:20b`, `gpt-oss:120b`) × 2 repeats = 100 runs. A *silent failure* is a run that completed and looks fine, but is wrong in a way that matters, such as an advisory ID that no source supports or an unsafe target version. Tokens come from Sentry and include crashed runs. Latency covers completed runs, plan plus follow-up.
 
-**The recorded scores are too generous.** The guardrail added in v0.5 and the script that scores the benchmark import the same advisory-ID parser, and that parser does not see malformed IDs. Of the 500 plans, 17 cite at least one, and 11 of those are recorded as passed. Counting them as failures turns 36 → 87 into 35 → 85. I left the code and the scores as they were and documented the problem instead: see [Limits](#limits).
+**The recorded scores are too generous.** The guardrail added in v0.5 and the script that scores the benchmark import the same advisory-ID parser, and that parser does not see malformed IDs. The 500 runs returned 430 plans (the other 70 crashed). Of those, 17 cite at least one malformed or truncated ID, and 11 of the 17 are recorded as passed. Counting them as failures turns 36 → 87 into 35 → 85. I left the code and the scores as they were and documented the problem instead: see [Limits](#limits).
 
 ![Scenario 20 in Sentry: the tool returns the right IDs, the brief adds a zero to both, the plan cites three IDs, and the check reads one and passes](docs/trace-blind-spot.png)
 
